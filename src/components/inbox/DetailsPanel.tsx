@@ -1,16 +1,29 @@
-import { ArrowLeft, AtSign, Phone, ShieldCheck, Tag, UserRound } from "lucide-react";
-import type { ApprovalView, ContactView, ConversationView } from "@/lib/contracts";
+"use client";
+
+import { ArrowLeft, AtSign, Phone, ShieldCheck, UserRound } from "lucide-react";
+import type {
+  AgentView,
+  ApprovalView,
+  ContactView,
+  ConversationView,
+  LabelView,
+} from "@/lib/contracts";
 import { Badge, EmptyState, ErrorBanner } from "../ui";
+import { InternalNotes } from "../InternalNotes";
 import { ApprovalCard } from "./ApprovalCard";
-import { STATUS_LABEL, STATUS_TONE } from "./format";
+import { ConversationControls, type ConversationPatch } from "./ConversationControls";
 
 type Props = {
   contact: ContactView | null;
   conversation: ConversationView | null;
   approvals: ApprovalView[];
   conversations: ConversationView[];
+  agents: AgentView[];
+  labels: LabelView[];
+  busy: boolean;
   busyApprovalId: string | null;
   error: string | null;
+  onPatch: (patch: ConversationPatch) => void;
   onApprove: (id: string, editedText?: string) => void;
   onReject: (id: string) => void;
   onBack: () => void;
@@ -30,8 +43,12 @@ export function DetailsPanel({
   conversation,
   approvals,
   conversations,
+  agents,
+  labels,
+  busy,
   busyApprovalId,
   error,
+  onPatch,
   onApprove,
   onReject,
   onBack,
@@ -44,7 +61,10 @@ export function DetailsPanel({
   });
 
   return (
-    <aside className="flex min-h-0 flex-1 flex-col border-l border-border bg-surface xl:w-[340px] xl:flex-none" aria-label="Ficha del contacto y aprobaciones">
+    <aside
+      className="flex min-h-0 flex-1 flex-col border-l border-border bg-surface xl:w-[340px] xl:flex-none"
+      aria-label="Gestión, ficha y aprobaciones"
+    >
       <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
         <button
           type="button"
@@ -54,12 +74,22 @@ export function DetailsPanel({
         >
           <ArrowLeft size={19} strokeWidth={1.75} aria-hidden="true" />
         </button>
-        <h2 className="text-sm font-semibold text-text">Detalles</h2>
-        <span className="ml-auto text-[0.6875rem] text-muted">{approvals.length} pendientes</span>
+        <h2 className="text-sm font-semibold text-navy">Detalles</h2>
+        <span className="tabular ml-auto text-[0.6875rem] text-muted">{approvals.length} pendientes</span>
       </div>
 
       <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 py-5">
         {error ? <ErrorBanner message={error} /> : null}
+
+        {conversation ? (
+          <ConversationControls
+            conversation={conversation}
+            agents={agents}
+            labels={labels}
+            busy={busy}
+            onPatch={onPatch}
+          />
+        ) : null}
 
         <section aria-labelledby="ficha-contacto">
           <h3 id="ficha-contacto" className="eyebrow mb-3">
@@ -69,17 +99,19 @@ export function DetailsPanel({
             <div className="surface-2 p-4">
               <div className="flex items-center gap-3">
                 <span
-                  className="grid size-11 shrink-0 place-items-center rounded-full bg-surface-3 font-display text-sm font-semibold text-muted"
+                  className="grid size-10 shrink-0 place-items-center rounded-full bg-surface-3 font-display text-xs font-semibold text-muted"
                   aria-hidden="true"
                 >
                   {initials(contact.displayName)}
                 </span>
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-text">{contact.displayName}</p>
-                  <p className="text-[0.75rem] text-muted">{contact.lifecycleStage}</p>
+                  <div className="mt-1">
+                    <Badge>{contact.lifecycleStage}</Badge>
+                  </div>
                 </div>
               </div>
-              <dl className="mt-4 space-y-2 text-[0.75rem]">
+              <dl className="mt-3 space-y-1.5 text-[0.75rem]">
                 <div className="flex items-center gap-2 text-muted">
                   <AtSign size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
                   <dt className="sr-only">Correo</dt>
@@ -100,28 +132,9 @@ export function DetailsPanel({
           ) : (
             <p className="text-sm text-muted">Selecciona una conversación para ver la ficha del contacto.</p>
           )}
-
-          {conversation?.labels.length ? (
-            <div className="mt-4">
-              <p className="eyebrow mb-2">Etiquetas</p>
-              <div className="flex flex-wrap gap-1.5">
-                {conversation.labels.map((label) => (
-                  <Badge key={label} className="!px-2 !py-0.5 !text-[0.625rem]">
-                    <Tag size={11} strokeWidth={1.75} aria-hidden="true" />
-                    {label}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {conversation ? (
-            <div className="mt-4 flex items-center gap-2 text-xs text-muted">
-              <Badge tone={STATUS_TONE[conversation.status]}>{STATUS_LABEL[conversation.status]}</Badge>
-              {conversation.assigneeName ? <span>Asignada a {conversation.assigneeName}</span> : <span>Sin asignar</span>}
-            </div>
-          ) : null}
         </section>
+
+        {contact ? <InternalNotes contactId={contact.id} /> : null}
 
         <section aria-labelledby="bandeja-aprobaciones">
           <h3 id="bandeja-aprobaciones" className="eyebrow mb-3">

@@ -1,4 +1,5 @@
-import { subscribeEvents, getEventHistory } from "@/lib/events";
+import { getEventHistory, isVisibleToVisitor, subscribeEvents } from "@/lib/events";
+import { requireSession, bad } from "../_lib/http";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -6,27 +7,35 @@ export const runtime = "nodejs";
 /**
  * SSE para el dashboard y el widget. En Vercel la instancia puede cambiar entre
  * peticiones; la interfaz usa polling como fallback (ver AppShell/inbox).
+ *
+ * Dos modos:
+ * - Sin `visitorId`: exige sesión y emite eventos internos (dashboard).
+ * - Con `visitorId`: acceso público limitado a eventos etiquetados con ese
+ *   visitante. Nunca se reenvían propuestas de IA ni datos de otros contactos.
  */
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const visitorId = url.searchParams.get("visitorId");
+  if (!visitorId) {
+    const denied = await requireSession(req);
+    if (denied) return denied;
+  } else if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(visitorId)) {
+    return bad("INVALID_VISITOR", "Identificador de visitante inválido.", 400);
+  }
+
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     async start(controller) {
       controller.enqueue(encoder.encode(`event: connected\ndata: {"at":${Date.now()}}\n\n`));
 
-      for (const item of getEventHistory(5)) {
+      for (const item of getEventHistory(5, visitorId)) {
         controller.enqueue(encoder.encode(`event: ${item.name}\ndata: ${JSON.stringify(item.payload)}\n\n`));
       }
 
       const unsubscribe = subscribeEvents((name, payload) => {
         try {
-          // El widget solo ve eventos de su propio visitante.
-          if (visitorId && typeof payload === "object" && payload !== null) {
-            const p = payload as Record<string, unknown>;
-            if (p.visitorId && p.visitorId !== visitorId) return;
-          }
+          if (visitorId && !isVisibleToVisitor(payload, visitorId)) return;
           controller.enqueue(encoder.encode(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`));
         } catch {
           unsubscribe();

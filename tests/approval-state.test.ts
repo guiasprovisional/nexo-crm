@@ -125,6 +125,8 @@ describe("aprobación desde Telegram", () => {
       authorType: "ai",
       status: "queued",
       aiActionId,
+      // La clave idempotente evita un doble envío si Telegram reintenta el callback.
+      idempotencyKey: `approval:${approvalId}`,
     });
   });
 

@@ -1,6 +1,8 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { env } from "@/lib/env";
+import { env, assertProductionSecrets } from "@/lib/env";
 import { verifyToken } from "@/lib/auth";
+import { redactSecrets } from "@/lib/secrets";
 
 export function ok<T>(data: T, status = 200) {
   return NextResponse.json({ data }, { status });
@@ -19,31 +21,68 @@ export async function body<T = Record<string, unknown>>(req: Request): Promise<T
 }
 
 /**
- * En desarrollo no bloqueamos para poder probar el inbox sin login.
- * En producción, si el JWT_SECRET es real, exigimos sesión. El widget y los
- * webhooks tienen su propia autenticación y no usan esta función.
+ * Toda la API del dashboard exige sesión, también en desarrollo: un CRM con
+ * datos de clientes no puede depender de que el servidor esté en producción
+ * para protegerse. El widget y los webhooks usan sus propias credenciales.
  */
 export async function requireSession(req: Request): Promise<Response | null> {
-  const production = env.NODE_ENV === "production";
-  const configured = env.JWT_SECRET !== "dev-only-change-me";
-  if (!production || !configured) return null;
+  assertProductionSecrets();
+  const header = req.headers.get("authorization");
+  let token: string | null = null;
 
-  const cookie = req.headers.get("cookie") ?? "";
-  const match = cookie.match(/(?:^|;\s*)nexo_token=([^;]+)/);
-  if (!match) return bad("UNAUTHORIZED", "Inicia sesión para continuar.", 401);
-
-  try {
-    await verifyToken(decodeURIComponent(match[1]));
-    return null;
-  } catch {
-    return bad("UNAUTHORIZED", "Sesión vencida.", 401);
+  if (header?.toLowerCase().startsWith("bearer ")) {
+    token = header.slice(7).trim();
+  } else {
+    const cookie = req.headers.get("cookie") ?? "";
+    const match = cookie.match(/(?:^|;\s*)nexo_token=([^;]+)/);
+    if (match) {
+      try {
+        token = decodeURIComponent(match[1]);
+      } catch {
+        token = null;
+      }
+    }
   }
+
+  if (!token) return bad("UNAUTHORIZED", "Inicia sesión para continuar.", 401);
+  const agentId = await verifyToken(token);
+  if (!agentId) return bad("UNAUTHORIZED", "Sesión vencida.", 401);
+  return null;
+}
+
+/** Comparación en tiempo constante para tokens compartidos entre sistemas. */
+export function safeEqualText(a: string, b: string): boolean {
+  const left = createHash("sha256").update(a).digest();
+  const right = createHash("sha256").update(b).digest();
+  return timingSafeEqual(left, right);
+}
+
+/** Bearer token de un sistema externo (API REST o n8n). */
+export function requireBearerToken(req: Request, expected: string, code = "UNAUTHORIZED"): Response | null {
+  if (!expected) return bad("NOT_CONFIGURED", "Esta integración no está configurada.", 503);
+  const header = req.headers.get("authorization") ?? "";
+  const token = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+  if (!token || !safeEqualText(token, expected)) return bad(code, "Credencial inválida.", 401);
+  return null;
 }
 
 export function handleError(error: unknown) {
   const message = error instanceof Error ? error.message : "Error desconocido";
   if (message === "BODY_INVALID") return bad("BODY_INVALID", "El cuerpo de la petición debe ser JSON válido.", 400);
-  if (message === "UNAUTHORIZED") return bad("UNAUTHORIZED", "No autorizado.", 401);
-  console.error("[api]", message);
+  const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "";
+  if (message === "UNAUTHORIZED" || code === "UNAUTHORIZED") {
+    return bad("UNAUTHORIZED", "Inicia sesión para continuar.", 401);
+  }
+  const secretValues = [
+    env.JWT_SECRET,
+    env.INGEST_TOKEN,
+    env.CRON_SECRET,
+    env.TELEGRAM_BOT_TOKEN,
+    env.WHATSAPP_ACCESS_TOKEN,
+    env.INSTAGRAM_ACCESS_TOKEN,
+    env.OPENROUTER_API_KEY,
+    env.S3_SECRET_KEY,
+  ].filter(Boolean);
+  console.error("[api]", redactSecrets(message, secretValues));
   return bad("INTERNAL_ERROR", "Ocurrió un error inesperado.", 500);
 }

@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
-import { AlertCircle, Loader2, type LucideIcon } from "lucide-react";
+"use client";
+
+import { useEffect, useId, type ReactNode } from "react";
+import { AlertCircle, Loader2, X, type LucideIcon } from "lucide-react";
 import clsx from "clsx";
 
 export type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
@@ -110,5 +112,132 @@ export function LoadingState({ label = "Cargando datos…" }: { label?: string }
       <Loader2 size={17} strokeWidth={1.75} className="animate-spin" aria-hidden="true" />
       {label}
     </div>
+  );
+}
+
+/** Diálogo accesible: cierra con Escape o al pulsar fuera. */
+export function Modal({
+  title,
+  description,
+  onClose,
+  children,
+  wide = false,
+}: {
+  title: string;
+  description?: string;
+  onClose: () => void;
+  children: ReactNode;
+  wide?: boolean;
+}) {
+  const titleId = useId();
+
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <button
+        type="button"
+        aria-label="Cerrar diálogo"
+        onClick={onClose}
+        className="absolute inset-0 bg-navy/40"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={clsx(
+          "surface relative z-10 max-h-[90dvh] w-full overflow-y-auto p-5 shadow-lg sm:p-6",
+          wide ? "max-w-2xl" : "max-w-md",
+        )}
+      >
+        <div className="mb-5 flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <h2 id={titleId} className="text-lg font-semibold text-navy">
+              {title}
+            </h2>
+            {description ? <p className="mt-1 text-[0.8125rem] leading-relaxed text-muted">{description}</p> : null}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar diálogo"
+            className="rounded-md p-1 text-muted hover:bg-surface-3 hover:text-text"
+          >
+            <X size={17} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  title,
+  description,
+  confirmLabel = "Confirmar",
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal title={title} description={description} onClose={onCancel}>
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={onCancel} disabled={busy} className="btn-secondary">
+          Cancelar
+        </button>
+        <button type="button" onClick={onConfirm} disabled={busy} className="btn-primary bg-danger hover:bg-danger/90">
+          {busy ? "Eliminando…" : confirmLabel}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+export function Toggle({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={clsx(
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        checked ? "bg-accent" : "bg-surface-3 ring-1 ring-inset ring-border",
+      )}
+    >
+      <span
+        className={clsx(
+          "size-4 rounded-full bg-white shadow-sm transition-transform",
+          checked ? "translate-x-[18px]" : "translate-x-0.5",
+        )}
+        aria-hidden="true"
+      />
+    </button>
   );
 }

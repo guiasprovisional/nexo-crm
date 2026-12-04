@@ -5,7 +5,7 @@ import {
   SSE_EVENTS,
   type CanonicalMessage,
 } from "@/lib/contracts";
-import { aiActions, approvals, outboundMessages } from "@/db/schema";
+import { aiActions, approvals, events, outboundMessages } from "@/db/schema";
 import { approverChatIds, env } from "@/lib/env";
 import { db } from "@/lib/db";
 import { safeEqual } from "@/lib/crypto";
@@ -24,6 +24,7 @@ import {
   decodeCallbackData,
   encodeCallbackData,
   field,
+  getWorkspaceId,
   hashCallbackToken,
   integer,
   readJsonBody,
@@ -47,7 +48,10 @@ async function callBot(
   });
   const json: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new Error(`TELEGRAM_API_${response.status}`);
-  return asRecord(json);
+  // Telegram responde { ok, result: { message_id, ... } }. Devolver `result`
+  // permite persistir el ID real en lugar de generar uno aleatorio.
+  const result = asRecord(field(asRecord(json), "result"));
+  return Object.keys(result).length > 0 ? result : asRecord(json);
 }
 
 async function telegramConfig(): Promise<Record<string, unknown>> {
@@ -195,14 +199,43 @@ export async function notifyTelegramApproval(
 }
 
 /**
- * Mapa en memoria para el botón "Editar". LIMITACIÓN: en serverless con
- * varios procesos un mensaje puede caer en otra instancia y no encontrar la
- * entrada. La edición definitiva y auditable se hace en la UI (/approvals).
+ * El estado del botón "Editar" vive en la base de datos, no en memoria: en
+ * serverless el mensaje posterior puede caer en otra instancia.
  */
-const pendingEdits = new Map<
-  string,
-  { approvalId: string; token: string; expiresAt: number }
->();
+const EDIT_DEDUPE_PREFIX = "telegram:edit:";
+
+async function savePendingEdit(chatId: string, approvalId: string, token: string): Promise<void> {
+  const expiresAt = Date.now() + EDIT_TTL_MS;
+  await db
+    .insert(events)
+    .values({
+      workspaceId: (await getWorkspaceId()),
+      type: "telegram.edit_pending",
+      aggregateType: "approval",
+      aggregateId: approvalId,
+      source: "telegram",
+      payload: { approvalId, token, expiresAt, chatId },
+      dedupeKey: `${EDIT_DEDUPE_PREFIX}${chatId}`,
+    })
+    .onConflictDoUpdate({
+      target: events.dedupeKey,
+      set: { payload: { approvalId, token, expiresAt, chatId }, createdAt: new Date() },
+    });
+}
+
+async function takePendingEdit(chatId: string): Promise<{ approvalId: string; token: string; expiresAt: number } | null> {
+  const [row] = await db
+    .select({ payload: events.payload })
+    .from(events)
+    .where(eq(events.dedupeKey, `${EDIT_DEDUPE_PREFIX}${chatId}`))
+    .limit(1);
+  if (!row) return null;
+  await db.delete(events).where(eq(events.dedupeKey, `${EDIT_DEDUPE_PREFIX}${chatId}`));
+  const payload = row.payload as Record<string, unknown>;
+  const expiresAt = Number(payload.expiresAt);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+  return { approvalId: String(payload.approvalId), token: String(payload.token), expiresAt };
+}
 
 /** Idempotencia: un mismo approval nunca genera dos mensajes salientes. */
 async function createOutboundForApproval(
@@ -229,22 +262,13 @@ async function createOutboundForApproval(
     body: finalText,
     authorType: "ai",
     status: "queued",
+    idempotencyKey: `approval:${approvalId}`,
     ...(aiActionId ? { aiActionId } : {}),
   });
 
-  // Clave estable para futuros reintentos del propio callback de Telegram.
-  try {
-    await db
-      .update(outboundMessages)
-      .set({ idempotencyKey: `approval:${approvalId}` })
-      .where(eq(outboundMessages.id, outboundId));
-  } catch {
-    // Ya se creó: no fallamos la aprobación por no poder fijar la clave.
-  }
-
   publishEvent(SSE_EVENTS.CONVERSATION_UPDATED, {
     conversationId: text(field(approval, "conversationId")),
-    messageId: outboundId,
+    messageId: outboundId.id,
     source: "telegram-approval",
   });
   await recordAudit("telegram", "approve", approvalId, { chatId: approverChatId });
@@ -334,11 +358,7 @@ export async function handleTelegramCallback(callbackQuery: Record<string, unkno
   }
 
   if (data.action === "edit") {
-    pendingEdits.set(chatId, {
-      approvalId: data.approvalId,
-      token: data.token,
-      expiresAt: Date.now() + EDIT_TTL_MS,
-    });
+    await savePendingEdit(chatId, data.approvalId, data.token);
     try {
       const botToken = text(config.botToken) || env.TELEGRAM_BOT_TOKEN;
       if (botToken) {
@@ -371,10 +391,8 @@ export async function handleTelegramCallback(callbackQuery: Record<string, unkno
 export async function handleTelegramText(message: Record<string, unknown>): Promise<boolean> {
   const chat = asRecord(field(message, "chat"));
   const chatId = text(field(chat, "id"));
-  const pending = pendingEdits.get(chatId);
+  const pending = await takePendingEdit(chatId);
   if (!pending) return false;
-  pendingEdits.delete(chatId);
-  if (pending.expiresAt <= Date.now()) return false;
 
   const body = text(field(message, "text")).trim();
   if (!body) return true;

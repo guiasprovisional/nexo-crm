@@ -114,6 +114,10 @@ export type CanonicalMessage = z.infer<typeof CanonicalMessageSchema>;
 
 export type ConversationStatus = "open" | "pending" | "resolved";
 export type Priority = "low" | "normal" | "high" | "urgent";
+export type AutomationMode = "automatic" | "human";
+export const AUTOMATION_MODES = ["automatic", "human"] as const;
+export const OPPORTUNITY_STAGES = ["new", "contacted", "interested", "quote_sent", "negotiation", "won", "lost"] as const;
+export type OpportunityStage = (typeof OPPORTUNITY_STAGES)[number];
 
 export type ConversationView = {
   id: string;
@@ -125,6 +129,8 @@ export type ConversationView = {
   status: ConversationStatus;
   priority: Priority;
   assigneeName: string | null;
+  assigneeAgentId: string | null;
+  automationMode: AutomationMode;
   labels: string[];
   lastMessage: string;
   lastMessageAt: string;
@@ -187,6 +193,109 @@ export type StatsView = {
   pendingApprovals: number;
   avgFirstResponseMin: number | null;
 };
+
+// ---------------------------------------------------------------------------
+// CRM: etiquetas, notas, agentes, equipos y pipeline
+// ---------------------------------------------------------------------------
+
+export type LabelView = { id: string; name: string; color: string };
+export type NoteView = {
+  id: string;
+  contactId: string;
+  authorName: string;
+  body: string;
+  createdAt: string;
+};
+export type AgentView = { id: string; displayName: string; email: string; role: string; active: boolean };
+export type TeamView = { id: string; name: string; description: string | null; members: AgentView[] };
+export type OpportunityView = {
+  id: string;
+  contactId: string;
+  contactName: string;
+  title: string;
+  stage: OpportunityStage;
+  value: number;
+  currency: string;
+  ownerAgentId: string | null;
+  expectedCloseAt: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type IntegrationView = {
+  key: string;
+  label: string;
+  state: "connected" | "pending" | "soon" | "error";
+  detail: string;
+  webhookUrl: string | null;
+};
+
+/** Evento enviado a n8n cuando entra un mensaje nuevo. */
+export type AutomationEvent = {
+  event: "message.created";
+  contact_id: string;
+  conversation_id: string;
+  message_id: string;
+  channel: ChannelType;
+  direction: "incoming";
+  automation_mode: AutomationMode;
+  content: string;
+  created_at: string;
+};
+
+export const ContactCreateSchema = z.object({
+  displayName: z.string().trim().min(1, "Escribe un nombre.").max(160),
+  externalId: z.string().trim().min(1).max(190).optional(),
+  email: z.union([z.string().email(), z.literal("")]).optional(),
+  phone: z.string().trim().max(60).optional(),
+  lifecycleStage: z.string().trim().max(60).optional(),
+  attributes: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const ContactUpdateSchema = ContactCreateSchema.partial().refine(
+  (value) => Object.keys(value).length > 0,
+  "No hay campos para actualizar.",
+);
+
+export const LabelCreateSchema = z.object({
+  name: z.string().trim().min(1, "Escribe un nombre de etiqueta.").max(60),
+  color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/).default("#0866FF"),
+});
+
+export const NoteCreateSchema = z.object({
+  body: z.string().trim().min(1, "La nota no puede estar vacía.").max(4000),
+});
+
+export const ConversationPatchSchema = z.object({
+  status: z.enum(["open", "pending", "resolved"]).optional(),
+  priority: z.enum(["low", "normal", "high", "urgent"]).optional(),
+  assigneeAgentId: z.string().uuid().nullable().optional(),
+  automationMode: z.enum(AUTOMATION_MODES).optional(),
+  labels: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+}).refine((value) => Object.keys(value).length > 0, "No hay campos para actualizar.");
+
+export const OpportunityCreateSchema = z.object({
+  contactId: z.string().uuid(),
+  title: z.string().trim().min(1, "Escribe un título.").max(160),
+  stage: z.enum(OPPORTUNITY_STAGES).default("new"),
+  value: z.number().min(0).default(0),
+  currency: z.string().trim().length(3).default("MXN"),
+  ownerAgentId: z.string().uuid().nullable().optional(),
+  expectedCloseAt: z.string().datetime().nullable().optional(),
+  notes: z.string().trim().max(4000).nullable().optional(),
+});
+
+export const OpportunityUpdateSchema = OpportunityCreateSchema.partial()
+  .omit({ contactId: true })
+  .refine((value) => Object.keys(value).length > 0, "No hay campos para actualizar.");
+
+/** Respuesta de n8n al CRM. Siempre pasa por aprobación humana antes de enviarse. */
+export const N8nReplySchema = z.object({
+  conversationId: z.string().uuid(),
+  text: z.string().trim().min(1).max(4000),
+  dedupeKey: z.string().trim().min(1).max(190).optional(),
+});
 
 export type ApiError = { error: { code: string; message: string; details?: unknown } };
 

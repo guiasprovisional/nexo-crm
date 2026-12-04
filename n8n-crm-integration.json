@@ -1,0 +1,151 @@
+{
+  "name": "Nexo CRM → respuesta supervisada",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nexo-crm-message",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1e5c2d0-1111-4a11-9a11-111111111111",
+      "name": "Webhook del CRM",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "nexo-crm-message"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "event-check",
+              "leftValue": "={{ $json.body.event }}",
+              "rightValue": "message.created",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "automation-mode-check",
+              "leftValue": "={{ $json.body.automation_mode }}",
+              "rightValue": "automatic",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1e5c2d0-2222-4a22-9a22-222222222222",
+      "name": "Solo modo automático",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "conversation-id",
+              "name": "conversationId",
+              "value": "={{ $json.body.conversation_id }}",
+              "type": "string"
+            },
+            {
+              "id": "reply-text",
+              "name": "text",
+              "value": "Hola, hemos recibido tu mensaje. Gracias por comunicarte con nosotros",
+              "type": "string"
+            },
+            {
+              "id": "dedupe-key",
+              "name": "dedupeKey",
+              "value": "={{ 'n8n-' + $json.body.message_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": false,
+        "options": {}
+      },
+      "id": "a1e5c2d0-3333-4a33-9a33-333333333333",
+      "name": "Preparar respuesta",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [720, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://TU-DOMINIO.vercel.app/api/automations/reply",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.N8N_WEBHOOK_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "a1e5c2d0-4444-4a44-9a44-444444444444",
+      "name": "Devolver propuesta al CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [960, 220]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook del CRM": {
+      "main": [[{ "node": "Solo modo automático", "type": "main", "index": 0 }]]
+    },
+    "Solo modo automático": {
+      "main": [
+        [{ "node": "Preparar respuesta", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Preparar respuesta": {
+      "main": [[{ "node": "Devolver propuesta al CRM", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "b1f0c4a8-5f2e-4a3b-9c4d-6e7f8a9b0c1d",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

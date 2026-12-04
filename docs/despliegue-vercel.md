@@ -1,13 +1,13 @@
 # Despliegue de Nexo en Vercel
 
-> **Estado real del repo (26 Nov 2026):** no hay `node_modules`, lockfile ni `src/db/schema.ts`. No se ha ejecutado `npm install` ni `next build`. Los pasos siguientes son el procedimiento previsto; el build **no está verificado**. No hay rutas API ni `app/page.tsx`, así que hoy el deploy serviría una raíz 404.
+> **Estado real del repo (27 Nov 2026):** `node_modules`, `package-lock.json`, `src/db/schema.ts`, las rutas API y las pantallas existen. `typecheck`, 15 tests y `next build` pasan localmente. **No hay despliegue activo**: esta guía es el procedimiento previsto, no algo ya ejecutado.
 
 ## 1. Preparación local
 
-1. `npm install` (genera `package-lock.json`; **confirmarlo en Git** para builds reproducibles).
+1. `npm ci` (usa el `package-lock.json` ya versionado para builds reproducibles).
 2. Copia `.env.example` a `.env.local` y rellena los valores. Nunca subas `.env.local` a Git (`.gitignore` ya lo cubre).
-3. Crea `src/db/schema.ts` y genera la primera migración con `npm run db:generate`. `drizzle.config.ts` apunta a `./src/db/schema.ts` y escribe en `./drizzle`.
-4. Comprueba `npm run typecheck` y `npm test` antes de desplegar.
+3. El esquema Drizzle ya está en `src/db/schema.ts`. Para crear SQL versionado usa `npm run db:generate` y después `npm run db:migrate`; para un entorno nuevo también sirve `npm run db:push` (ver nota en el apartado 2).
+4. Comprueba `npm run typecheck`, `npm test` y `npm run build` antes de desplegar.
 
 ## 2. Base de datos
 
@@ -43,7 +43,7 @@ Project → Settings → Environment Variables. Copiar todos los bloques de `.en
 
 Aplicar variables a **Production** y, si se quiere probar, a **Preview**. Los cambios de `CRON_SECRET` solo se capturan al **redeployar** (ver `docs/investigacion.md`, apartado b).
 
-**Inconsistencia a corregir en código antes de desplegar:** `src/lib/env.ts` no declara `DIRECT_URL`, `EMAIL_IMAP_PORT/USER/PASS`, `EMAIL_SMTP_PORT/USER/PASS` ni `EMAIL_FROM`, aunque `.env.example` sí los trae. Con `z.object(...).parse(process.env)` las claves sobrantes se ignoran silenciosamente: el worker no podrá leerlas desde `env`. Añadirlas al esquema o eliminarlas del `.env.example`.
+**Ya corregido:** `src/lib/env.ts` declara `DIRECT_URL`, `EMAIL_IMAP_PORT/USER/PASS`, `EMAIL_SMTP_PORT/USER/PASS` y `EMAIL_FROM`, y `drizzle.config.ts` prioriza `DIRECT_URL` para las migraciones. Las variables `EMAIL_*` son el valor por defecto cuando aún no se ha configurado el canal en la BD.
 
 ## 4. `vercel.json` revisado
 
@@ -91,8 +91,9 @@ Ejemplo para Pro (cada minuto):
 | `/api/webhooks/whatsapp` | GET, POST | `hub.verify_token` + `X-Hub-Signature-256` | Verificación Meta + mensajes/estados |
 | `/api/webhooks/instagram` | GET, POST | `hub.verify_token` + `X-Hub-Signature-256` | Verificación Meta + mensajes |
 | `/api/internal/ingest` | POST | `INGEST_TOKEN` | Normalizar y persistir `CanonicalMessage` |
-| `/api/approvals/[id]/decide` | POST | JWT de agente + whitelist | Aprobar/rechazar/editar |
-| `/api/stream` | GET | JWT | SSE para el inbox |
+| `/api/approvals/[id]/approve` | POST | JWT de agente | Aprobar (con edición opcional) y encolar envío |
+| `/api/approvals/[id]/reject` | POST | JWT de agente | Rechazar propuesta |
+| `/api/stream` | GET | Público con filtro por `visitorId` | SSE para el inbox y el widget; la UI usa polling como fallback |
 | `/api/cron/tick` | GET | `Authorization: Bearer $CRON_SECRET` | Expirar, drenar, reconciliar |
 
 En `/api/cron/tick` añadir `export const dynamic = "force-dynamic";` para evitar respuestas cacheadas que no aparecen en logs.

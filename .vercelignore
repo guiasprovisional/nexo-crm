@@ -1,0 +1,11 @@
+.git
+node_modules
+.next
+.env*
+*.log
+coverage
+*.tsbuildinfo
+docs
+tests
+scripts
+vitest.config.ts

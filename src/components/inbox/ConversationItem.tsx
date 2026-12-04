@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { UserRound } from "lucide-react";
 import type { ConversationView } from "@/lib/contracts";
 import { ChannelIcon } from "../ChannelIcon";
 import { Badge } from "../ui";
@@ -53,6 +54,12 @@ export function ConversationItem({ conversation, active, onSelect }: Props) {
             {showPriority ? (
               <Badge tone={PRIORITY_TONE[conversation.priority]} className="!px-2 !py-0.5 !text-[0.625rem]">
                 {PRIORITY_LABEL[conversation.priority]}
+              </Badge>
+            ) : null}
+            {conversation.automationMode === "human" ? (
+              <Badge className="!px-2 !py-0.5 !text-[0.625rem]">
+                <UserRound size={11} strokeWidth={1.75} aria-hidden="true" />
+                Humano
               </Badge>
             ) : null}
             {conversation.unread > 0 ? (

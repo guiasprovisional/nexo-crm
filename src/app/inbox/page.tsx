@@ -7,11 +7,13 @@ import { Inbox as InboxIcon, Search, ShieldCheck } from "lucide-react";
 import {
   CHANNEL_META,
   SSE_EVENTS,
+  type AgentView,
   type ApprovalView,
   type ChannelType,
   type ContactView,
   type ConversationStatus,
   type ConversationView,
+  type LabelView,
   type MessageView,
 } from "@/lib/contracts";
 import { AppShell } from "@/components/AppShell";
@@ -19,6 +21,7 @@ import { fetchApi, jsonRequest, notifyRefresh } from "@/components/api";
 import { EmptyState, ErrorBanner, LoadingState } from "@/components/ui";
 import { ConversationItem } from "@/components/inbox/ConversationItem";
 import { DetailsPanel } from "@/components/inbox/DetailsPanel";
+import { type ConversationPatch } from "@/components/inbox/ConversationControls";
 import { Thread } from "@/components/inbox/Thread";
 import { STATUS_LABEL } from "@/components/inbox/format";
 
@@ -44,6 +47,8 @@ export default function InboxPage() {
   const [messages, setMessages] = useState<MessageView[]>([]);
   const [contact, setContact] = useState<ContactView | null>(null);
   const [approvals, setApprovals] = useState<ApprovalView[]>([]);
+  const [agents, setAgents] = useState<AgentView[]>([]);
+  const [labels, setLabels] = useState<LabelView[]>([]);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [channelFilter, setChannelFilter] = useState<ChannelType | "all">("all");
@@ -56,7 +61,9 @@ export default function InboxPage() {
   const [listError, setListError] = useState<string | null>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [patchError, setPatchError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [patching, setPatching] = useState(false);
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -93,6 +100,19 @@ export default function InboxPage() {
     }
   }, []);
 
+  const loadOptions = useCallback(async () => {
+    try {
+      const [agentList, labelList] = await Promise.all([
+        fetchApi<AgentView[]>("/api/agents"),
+        fetchApi<LabelView[]>("/api/labels"),
+      ]);
+      setAgents(agentList);
+      setLabels(labelList);
+    } catch {
+      // Los selectores siguen siendo utilizables con las opciones ya cargadas.
+    }
+  }, []);
+
   const loadThread = useCallback(async (id: string, silent = false) => {
     if (!silent) setLoadingThread(true);
     try {
@@ -121,7 +141,8 @@ export default function InboxPage() {
 
   useEffect(() => {
     void loadApprovals();
-  }, [loadApprovals]);
+    void loadOptions();
+  }, [loadApprovals, loadOptions]);
 
   useEffect(() => {
     selectedIdRef.current = selectedId;
@@ -258,6 +279,26 @@ export default function InboxPage() {
     }
   }
 
+  async function patchConversation(patch: ConversationPatch) {
+    if (!selectedId || patching) return;
+    setPatching(true);
+    setPatchError(null);
+    try {
+      const updated = await fetchApi<ConversationView>(
+        `/api/conversations/${selectedId}`,
+        jsonRequest("PATCH", patch),
+      );
+      setConversations((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setActiveConversation((current) => (current?.id === updated.id ? updated : current));
+      notifyRefresh();
+      void loadConversations(true);
+    } catch (error) {
+      setPatchError(messageFrom(error, "No se pudo actualizar la conversación."));
+    } finally {
+      setPatching(false);
+    }
+  }
+
   function selectConversation(id: string) {
     setSelectedId(id);
     setMobileStep("thread");
@@ -266,7 +307,7 @@ export default function InboxPage() {
   const current = activeConversation ?? conversations.find((item) => item.id === selectedId) ?? null;
 
   return (
-    <>
+    <AppShell>
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="eyebrow">Centro de operaciones</p>
@@ -409,14 +450,18 @@ export default function InboxPage() {
             conversation={current}
             approvals={approvals}
             conversations={conversations}
+            agents={agents}
+            labels={labels}
+            busy={patching}
             busyApprovalId={busyApprovalId}
-            error={approvalError}
+            error={patchError ?? approvalError}
+            onPatch={(patch) => void patchConversation(patch)}
             onApprove={(id, editedText) => void decideApproval(id, "approve", editedText)}
             onReject={(id) => void decideApproval(id, "reject")}
             onBack={() => setMobileStep("thread")}
           />
         </div>
       </div>
-    </>
+    </AppShell>
   );
 }

@@ -213,6 +213,8 @@ export const conversations = pgTable(
     subject: text("subject"),
     status: text("status").notNull().default("open"), // open | pending | resolved
     priority: text("priority").notNull().default("normal"), // low | normal | high | urgent
+    // automatic permite automatizaciones; human bloquea cualquier respuesta de IA/n8n.
+    automationMode: text("automationMode").notNull().default("automatic"),
     assigneeAgentId: uuid("assigneeAgentId").references(() => agents.id, { onDelete: "set null" }),
     // Columna plana que usan las reglas de automatización al asignar.
     assigneeId: text("assigneeId"),
@@ -290,6 +292,42 @@ export const conversationLabels = pgTable(
     createdAt: timestamp("createdAt", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.conversationId, t.labelId] })],
+);
+
+// ---------------------------------------------------------------------------
+// Pipeline comercial
+// ---------------------------------------------------------------------------
+
+export const OPPORTUNITY_STAGES = [
+  "new",
+  "contacted",
+  "interested",
+  "quote_sent",
+  "negotiation",
+  "won",
+  "lost",
+] as const;
+
+export const opportunities = pgTable(
+  "opportunity",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspaceId").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    contactId: uuid("contactId").notNull().references(() => contacts.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    stage: text("stage").notNull().default("new"),
+    value: real("value").notNull().default(0),
+    currency: text("currency").notNull().default("MXN"),
+    ownerAgentId: uuid("ownerAgentId").references(() => agents.id, { onDelete: "set null" }),
+    expectedCloseAt: timestamp("expectedCloseAt", { withTimezone: true }),
+    notes: text("notes"),
+    createdAt: timestamp("createdAt", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updatedAt", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("opportunity_workspace_stage_idx").on(t.workspaceId, t.stage),
+    index("opportunity_contact_idx").on(t.contactId),
+  ],
 );
 
 // ---------------------------------------------------------------------------
@@ -587,6 +625,8 @@ export type Message = typeof messages.$inferSelect;
 export type NewMessage = typeof messages.$inferInsert;
 export type Label = typeof labels.$inferSelect;
 export type NewLabel = typeof labels.$inferInsert;
+export type Opportunity = typeof opportunities.$inferSelect;
+export type NewOpportunity = typeof opportunities.$inferInsert;
 export type ConversationLabel = typeof conversationLabels.$inferSelect;
 export type NewConversationLabel = typeof conversationLabels.$inferInsert;
 export type Event = typeof events.$inferSelect;

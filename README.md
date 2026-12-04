@@ -2,9 +2,31 @@
 
 **Un solo inbox para todas tus conversaciones.** Proyecto construido desde cero, sin Chatwoot ni ningún helpdesk de terceros. Tienes el código, la base de datos y los secretos.
 
-> Estado: MVP funcional en construcción. Web + Telegram están listos; email, WhatsApp e Instagram tienen sus adapters y su apartado de configuración, con las limitaciones documentadas en `docs/canales.md`.
+> Estado: MVP funcional. Web + Telegram están listos; WhatsApp e Instagram tienen adapters y configuración, pero requieren verificación externa en Meta; email queda para la fase 2 (`docs/canales.md`).
 
 ---
+
+## Estado real: implementado y pendiente
+
+**Ya implementado en el código:**
+
+- **Inbox y CRM:** contactos, notas internas, etiquetas, atributos, prioridades, agentes, equipos y pipeline comercial (`opportunity`) con CRUD completo.
+- **Modo automático / humano por conversación** (`automationMode`): en modo `human`, n8n no puede proponer respuestas; la UI puede cambiarlo desde un PATCH.
+- **Aprobación humana obligatoria:** IA y n8n solo crean aprobaciones `pending`; el `dispatcher` es el único que envía, con idempotencia y auditoría.
+- **Integraciones con estado real:** `/api/integrations` calcula `connected`/`pending` desde la configuración cifrada y las variables de entorno (no es una lista decorativa).
+- **n8n:** evento saliente `message.created` con firma HMAC-SHA256 (`x-nexo-signature`); la respuesta de n8n entra por `/api/automations/reply` y **nunca envía directo**.
+- **Dedupe:** `update_id` de Telegram, `externalMessageId`, `dedupeKey` de eventos y claves de idempotencia en las salidas.
+- **SSE** en `/api/stream` con modo público filtrado por `visitorId`; la UI usa polling como fallback.
+
+**Pendiente o condicionado:**
+
+- **Email:** IMAP no funciona en serverless; importación por cron y SMTP son fase 2.
+- **Meta (WhatsApp/Instagram):** los adapters y los webhooks existen, pero la verificación de negocio, los tokens y las plantillas aprobadas se hacen fuera de este repo, en Meta.
+- **IA:** requiere `OPENROUTER_API_KEY` real; sin ella `aiEnabled` es `false` y no hay propuestas.
+- **Cron en Hobby:** `vercel.json` ejecuta `/api/cron/tick` **una vez al día**. Para drenar cada minuto hace falta Pro o un cron externo.
+- `API_ACCESS_TOKEN` está declarado y se informa en `/api/integrations`, pero hoy **no autoriza peticiones**: la API usa JWT en cookie `nexo_token` o `Authorization: Bearer <JWT>`.
+
+La referencia de rutas, bodies y respuestas está en `API_DOCUMENTATION.md`.
 
 ## Qué es
 
@@ -38,14 +60,20 @@ La primera vez, inicializa los datos de ejemplo con:
 curl -X POST http://localhost:3000/api/auth/bootstrap
 ```
 
+En producción ese endpoint exige `Authorization: Bearer $CRON_SECRET`. Ver `API_DOCUMENTATION.md`.
+
 Abre `http://localhost:3000/inbox`. Usuario inicial: `owner@nexo.local` / contraseña definida en `SEED_OWNER_PASSWORD` (por defecto `nexo123`). **Cámbiala antes de exponer la app.**
 
 Comandos útiles:
 
 ```bash
+npm ci                          # instala desde package-lock.json
 npm run typecheck
 npm test
 npm run build
+npm run db:push                 # aplica src/db/schema.ts con DIRECT_URL
+node scripts/check-supabase.ts  # revisa la config de Supabase (sin secretos)
+node scripts/check-supabase.ts --ping
 ```
 
 ---
@@ -86,12 +114,18 @@ Cliente → webhook / widget → adapter (verifica firma) → POST /api/internal
 ```
 
 - **Base de datos**: PostgreSQL (pgvector para el centro de ayuda). Drizzle ORM.
-- **Colas/timers**: tabla `outbound_message` + `/api/cron/tick` cada minuto. Sin Redis obligatorio en Vercel.
+- **Colas/timers**: tabla `outboundMessage` + `/api/cron/tick` (diario en Hobby, cada minuto en Pro o con cron externo). Sin Redis obligatorio en Vercel.
 - **Adjuntos**: S3-compatible (MinIO en local, R2/S3 en Vercel).
 - **Eventos en caliente**: SSE en `/api/stream`, con polling como fallback en la UI.
 - **Auditoría**: `ai_audit` y `audit_log` son append-only.
 
-Documentación completa: `docs/arquitectura.md`, `docs/investigacion.md`, `docs/runbook.md`.
+**Documentación del proyecto:**
+
+- `API_DOCUMENTATION.md` — rutas reales, autenticación, bodies, respuestas, curl y contrato HMAC hacia n8n.
+- `DEPLOYMENT.md` — Supabase → GitHub → Vercel, paso a paso, con bootstrap y verificación HTTPS.
+- `docs/migrations/0001_crm_enhancements.sql` — `automationMode`, tabla `opportunity` y pgvector.
+- `docs/rls-policies.sql` — RLS y política de solo lectura (defensa en profundidad).
+- Guías existentes: `docs/arquitectura.md`, `docs/canales.md`, `docs/investigacion.md`, `docs/runbook.md`, `docs/supabase-setup.md`, `docs/despliegue-vercel.md`.
 
 ---
 
@@ -106,11 +140,12 @@ vercel deploy --prod
 
 1. Crea un Postgres serverless (Neon o Supabase) y copia `DATABASE_URL` y `DIRECT_URL`.
 2. Configura TODAS las variables de `.env.example` en Vercel (`vercel env add NOMBRE`).
-3. Ejecuta las migraciones una vez: `npm run db:push` apuntando a la BD de producción.
+3. Ejecuta en el SQL Editor `docs/migrations/0001_crm_enhancements.sql` y `docs/rls-policies.sql`, y aplica el esquema con `npm run db:push` usando `DIRECT_URL`.
 4. Cambia `JWT_SECRET`, `INGEST_TOKEN`, `CRON_SECRET` y los secrets de Meta. **Nunca dejes los valores de ejemplo.**
 5. `vercel.json` ya trae un cron diario (`0 0 * * *`) hacia `/api/cron/tick`, compatible con Hobby.
+6. Inicializa con `curl -X POST -H "Authorization: Bearer $CRON_SECRET" "$NEXO_URL_REAL/api/auth/bootstrap"` y verifica con `GET /api/health` sobre HTTPS.
 
-Limitaciones reales de serverless (no son bugs del proyecto): sin IMAP IDLE persistente, SSE por instancia (por eso hay polling), y en el plan Hobby los cron son diarios — usa Pro o un cron externo si necesitas cada minuto. Detalles en `docs/despliegue-vercel.md`.
+**Guía completa y numerada: `DEPLOYMENT.md`** (la URL real se obtiene al desplegar; no hay dominio fijo). Limitaciones reales de serverless (no son bugs del proyecto): sin IMAP IDLE persistente, SSE por instancia (por eso hay polling), y en el plan Hobby los cron son diarios — usa Pro o un cron externo si necesitas cada minuto. Detalles en `docs/despliegue-vercel.md`.
 
 ---
 

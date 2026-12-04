@@ -1,11 +1,13 @@
 import { getAgentByEmail } from "@/lib/repository";
 import { verifyPassword, signToken } from "@/lib/auth";
+import { assertProductionSecrets } from "@/lib/env";
 import { ok, bad, body, handleError } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
+    assertProductionSecrets();
     const { email, password } = await body<{ email?: string; password?: string }>(req);
     if (!email || !password) return bad("MISSING_CREDENTIALS", "Email y contraseña son obligatorios.", 400);
     const agent = await getAgentByEmail(email.toLowerCase().trim());

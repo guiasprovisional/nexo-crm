@@ -1,5 +1,9 @@
+import { eq } from "drizzle-orm";
+import { events } from "@/db/schema";
+import { db } from "@/lib/db";
 import { getChannelConfig } from "@/lib/repository";
-import { getInboundAdapter, handleTelegramCallback } from "@/lib/channels";
+import { getWorkspaceId } from "@/lib/channels/support";
+import { getInboundAdapter, handleTelegramCallback, handleTelegramText } from "@/lib/channels";
 import { ingestCanonicalMessage } from "@/lib/repository";
 import { ok, bad, handleError } from "../../_lib/http";
 
@@ -17,9 +21,34 @@ export async function POST(req: Request) {
     }
 
     const payload = (await req.json()) as Record<string, unknown>;
+    const updateId = String(payload.update_id ?? "").trim();
+
+    // Dedupe por update_id: Telegram reintenta el mismo update si no respondemos.
+    if (updateId) {
+      const [inserted] = await db
+        .insert(events)
+        .values({
+          workspaceId: await getWorkspaceId(),
+          type: "telegram.update",
+          aggregateType: "update",
+          aggregateId: updateId,
+          source: "telegram",
+          payload: { updateId },
+          dedupeKey: `telegram:update:${updateId}`,
+        })
+        .onConflictDoNothing()
+        .returning({ id: events.id });
+      if (!inserted) return ok({ duplicate: true });
+    }
+
     if (payload.callback_query) {
       await handleTelegramCallback(payload.callback_query as Record<string, unknown>);
       return ok({ handled: "callback_query" });
+    }
+
+    const rawMessage = payload.message as Record<string, unknown> | undefined;
+    if (rawMessage && (await handleTelegramText(rawMessage))) {
+      return ok({ handled: "edited_approval" });
     }
 
     const messages = await adapter.parse(req, channel.config);

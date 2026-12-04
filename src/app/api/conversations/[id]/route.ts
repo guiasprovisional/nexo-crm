@@ -1,5 +1,7 @@
-import { getConversation, getConversationMessages, updateConversation } from "@/lib/repository";
-import { ok, bad, body, handleError, requireSession } from "../../_lib/http";
+import { getConversation, getConversationMessages, updateConversation, recordAudit } from "@/lib/repository";
+import { ConversationPatchSchema } from "@/lib/contracts";
+import { requireAgent } from "@/lib/auth";
+import { ok, bad, body, handleError } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
 
@@ -7,12 +9,11 @@ type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(req: Request, { params }: Ctx) {
   try {
-    const denied = await requireSession(req);
-    if (denied) return denied;
+    const agent = await requireAgent(req);
     const { id } = await params;
     const conversation = await getConversation(id);
     if (!conversation) return bad("NOT_FOUND", "Conversación no encontrada.", 404);
-    return ok({ conversation, messages: await getConversationMessages(id) });
+    return ok({ conversation, messages: await getConversationMessages(id), actor: { id: agent.id, name: agent.displayName } });
   } catch (error) {
     return handleError(error);
   }
@@ -20,11 +21,22 @@ export async function GET(req: Request, { params }: Ctx) {
 
 export async function PATCH(req: Request, { params }: Ctx) {
   try {
-    const denied = await requireSession(req);
-    if (denied) return denied;
+    const agent = await requireAgent(req);
     const { id } = await params;
-    const patch = await body<{ status?: string; priority?: string; assigneeAgentId?: string | null; labels?: string[] }>(req);
-    await updateConversation(id, patch);
+    const parsed = ConversationPatchSchema.safeParse(await body(req));
+    if (!parsed.success) {
+      return bad("INVALID_PATCH", "Datos de conversación inválidos.", 400, parsed.error.flatten());
+    }
+
+    const before = await getConversation(id);
+    if (!before) return bad("NOT_FOUND", "Conversación no encontrada.", 404);
+    const updated = await updateConversation(id, parsed.data);
+    if (!updated) return bad("NOT_FOUND", "Conversación no encontrada.", 404);
+
+    await recordAudit(agent.email, "conversation.updated", id, {
+      before: { status: before.status, priority: before.priority, automationMode: before.automationMode },
+      patch: parsed.data,
+    });
     return ok(await getConversation(id));
   } catch (error) {
     return handleError(error);

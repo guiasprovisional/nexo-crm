@@ -1,4 +1,5 @@
 import { getChannelConfig } from "@/lib/repository";
+import { safeEqual } from "@/lib/crypto";
 import { getInboundAdapter } from "@/lib/channels";
 import { ingestCanonicalMessage } from "@/lib/repository";
 import { ok, bad, handleError } from "../../_lib/http";
@@ -12,7 +13,7 @@ export async function GET(req: Request) {
   const challenge = url.searchParams.get("hub.challenge") ?? "";
   const channel = await getChannelConfig("instagram");
   const expected = String(channel?.config.verifyToken ?? "");
-  if (mode === "subscribe" && token && expected && token === expected) {
+  if (mode === "subscribe" && token && expected && safeEqual(token, expected)) {
     return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
   }
   return bad("VERIFICATION_FAILED", "Token de verificación incorrecto.", 403);

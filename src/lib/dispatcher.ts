@@ -225,12 +225,14 @@ export async function deliverOutboundWebhooks(limit = 10): Promise<number> {
     if (!leased) continue;
 
     try {
+      // Contrato plano: el workflow de n8n lee directamente event,
+      // conversation_id, automation_mode y content.
       const body = JSON.stringify({
-        id: delivery.id,
-        event: event?.type ?? "unknown",
-        data: event?.payload ?? {},
+        event: event?.type ?? "message.created",
+        ...(event?.payload ?? {}),
+        delivery_id: delivery.id,
         attempt: leased.attempts,
-        sentAt: new Date().toISOString(),
+        sent_at: new Date().toISOString(),
       });
       const signature = createHmac("sha256", env.OUTBOUND_WEBHOOK_SECRET)
         .update(body)

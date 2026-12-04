@@ -40,6 +40,7 @@ import {
 import { decryptConfig, encryptConfig, isMaskedSecret } from "@/lib/crypto";
 import { db } from "@/lib/db";
 import { publishEvent } from "@/lib/events";
+import { enqueueAutomationEvent, getAutomationMode } from "@/lib/crm";
 
 // ---------------------------------------------------------------------------
 // Validaciones y conversiones (nunca `any`)
@@ -152,6 +153,8 @@ function toConversationView(row: ConversationRow, labelNames: string[]): Convers
     status: asStatus(row.conversation.status),
     priority: asPriority(row.conversation.priority),
     assigneeName: row.assigneeName,
+    assigneeAgentId: row.conversation.assigneeAgentId,
+    automationMode: row.conversation.automationMode === "human" ? "human" : "automatic",
     labels: labelNames,
     lastMessage: row.conversation.lastMessage ?? "",
     lastMessageAt: row.conversation.lastMessageAt.toISOString(),
@@ -247,12 +250,13 @@ async function replaceConversationLabels(conversationId: string, names: string[]
 export async function updateConversation(
   id: string,
   patch: {
-    status?: string;
-    priority?: string;
+    status?: "open" | "pending" | "resolved";
+    priority?: "low" | "normal" | "high" | "urgent";
     assigneeAgentId?: string | null;
+    automationMode?: "automatic" | "human";
     labels?: string[];
   },
-): Promise<void> {
+): Promise<boolean> {
   const set: Partial<typeof conversations.$inferInsert> = { updatedAt: new Date() };
   if (patch.status !== undefined) {
     set.status = patch.status;
@@ -260,9 +264,16 @@ export async function updateConversation(
   }
   if (patch.priority !== undefined) set.priority = patch.priority;
   if (patch.assigneeAgentId !== undefined) set.assigneeAgentId = patch.assigneeAgentId;
-  await db.update(conversations).set(set).where(eq(conversations.id, id));
+  if (patch.automationMode !== undefined) set.automationMode = patch.automationMode;
+  const [updated] = await db
+    .update(conversations)
+    .set(set)
+    .where(eq(conversations.id, id))
+    .returning({ id: conversations.id });
+  if (!updated) return false;
   if (patch.labels !== undefined) await replaceConversationLabels(id, patch.labels);
   publishEvent(SSE_EVENTS.CONVERSATION_UPDATED, { id, patch });
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +294,7 @@ function toContactView(contact: Contact, conversationCount: number): ContactView
 }
 
 const conversationCounts = db
-  .select({ contactId: conversations.contactId, total: count() })
+  .select({ contactId: conversations.contactId, total: count().as("total") })
   .from(conversations)
   .groupBy(conversations.contactId)
   .as("conversation_counts");
@@ -312,7 +323,7 @@ export async function updateContact(
   id: string,
   patch: Partial<{
     displayName: string;
-    email: string;
+    email: string | null;
     phone: string;
     lifecycleStage: string;
     attributes: Record<string, unknown>;
@@ -439,12 +450,25 @@ export async function createApproval(input: {
 
   if (!recipient) {
     const [contact] = await db
-      .select({ email: contacts.email, phone: contacts.phone, externalId: contacts.externalId })
+      .select({
+        email: contacts.email,
+        phone: contacts.phone,
+        externalId: contacts.externalId,
+        conversationExternalId: conversations.externalId,
+        channelType: channels.type,
+      })
       .from(conversations)
       .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+      .innerJoin(channels, eq(conversations.channelId, channels.id))
       .where(eq(conversations.id, conversationId))
       .limit(1);
-    recipient = contact?.email ?? contact?.phone ?? contact?.externalId ?? "";
+    // Telegram necesita el chat_id, no el user_id del contacto.
+    recipient =
+      (contact?.channelType === "telegram" ? contact.conversationExternalId : null) ??
+      contact?.email ??
+      contact?.phone ??
+      contact?.externalId ??
+      "";
   }
 
   const [created] = await db
@@ -484,8 +508,9 @@ export async function decideApproval(
     approverAgentId?: string;
     editedText?: string;
   },
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  // Guardia atómica: solo quien gana el UPDATE de `pending` puede crear la salida.
+  const [updated] = await db
     .update(approvals)
     .set({
       status: decision.status,
@@ -494,8 +519,11 @@ export async function decideApproval(
       decidedAt: new Date(),
       updatedAt: new Date(),
     })
-    .where(eq(approvals.id, id));
+    .where(and(eq(approvals.id, id), eq(approvals.status, "pending")))
+    .returning({ id: approvals.id });
+  if (!updated) return false;
   publishEvent(SSE_EVENTS.APPROVAL_DECIDED, { id, status: decision.status });
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -840,12 +868,41 @@ export async function ingestCanonicalMessage(
     messageId: inserted.id,
     direction: message.direction,
     channel: message.channel,
+    // Etiqueta necesaria para el SSE público del widget: nunca expone otros visitantes.
+    visitorId: typeof message.metadata.visitorId === "string" ? message.metadata.visitorId : undefined,
   });
   publishEvent(SSE_EVENTS.CONVERSATION_UPDATED, {
     id: conversation.id,
     lastMessage: message.text,
     unread: message.direction === "inbound",
   });
+
+  // n8n recibe cada mensaje entrante. En modo humano el evento viaja con el
+  // flag en true para que el workflow no proponga respuestas automáticas.
+  if (message.direction === "inbound") {
+    try {
+      const mode = (await getAutomationMode(conversation.id)) ?? "automatic";
+      await enqueueAutomationEvent({
+        type: "message.created",
+        aggregateType: "message",
+        aggregateId: inserted.id,
+        dedupeKey: `message.created:${inserted.id}`,
+        payload: {
+          event: "message.created",
+          contact_id: contact.id,
+          conversation_id: conversation.id,
+          message_id: inserted.id,
+          channel: message.channel,
+          direction: "incoming",
+          automation_mode: mode,
+          content: message.text,
+          created_at: occurredAt.toISOString(),
+        },
+      });
+    } catch {
+      // La automatización es best-effort: no rechaza el mensaje del cliente.
+    }
+  }
 
   // Importación diferida para evitar el ciclo rules -> repository -> rules.
   // `evaluateRules` espera un RuleEvent: type / aggregateType / aggregateId / payload.
@@ -892,8 +949,18 @@ export async function createOutboundMessage(input: {
   status: "approved" | "queued";
   // La vista de aprobación devuelve `string | null`, así que aceptamos ambos.
   aiActionId?: string | null;
-}): Promise<string> {
+  // Clave estable para n8n/aprobaciones: evita dos envíos por la misma decisión.
+  idempotencyKey?: string;
+}): Promise<{ id: string; created: boolean }> {
   const workspaceId = await getWorkspaceId();
+  const key = input.idempotencyKey ?? randomUUID();
+  const [existing] = await db
+    .select({ id: outboundMessages.id })
+    .from(outboundMessages)
+    .where(eq(outboundMessages.idempotencyKey, key))
+    .limit(1);
+  if (existing) return { id: existing.id, created: false };
+
   const [created] = await db
     .insert(outboundMessages)
     .values({
@@ -904,11 +971,20 @@ export async function createOutboundMessage(input: {
       body: input.body,
       authorType: input.authorType,
       status: input.status,
-      idempotencyKey: randomUUID(),
+      idempotencyKey: key,
       aiActionId: input.aiActionId ?? null,
       scheduledAt: input.status === "queued" ? new Date() : null,
     })
+    .onConflictDoNothing({ target: outboundMessages.idempotencyKey })
     .returning({ id: outboundMessages.id });
+  if (!created) {
+    const [found] = await db
+      .select({ id: outboundMessages.id })
+      .from(outboundMessages)
+      .where(eq(outboundMessages.idempotencyKey, key))
+      .limit(1);
+    return { id: found.id, created: false };
+  }
 
   if (input.aiActionId) {
     await db
@@ -916,7 +992,7 @@ export async function createOutboundMessage(input: {
       .set({ outboundMessageId: created.id })
       .where(eq(aiActions.id, input.aiActionId));
   }
-  return created.id;
+  return { id: created.id, created: true };
 }
 
 export type OutboundDue = typeof outboundMessages.$inferSelect;

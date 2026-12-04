@@ -9,6 +9,12 @@
 type EventListener = (name: string, payload: unknown) => void;
 type HistoryEntry = { name: string; payload: unknown; at: string };
 
+/** Un evento es visible para un visitante solo si trae exactamente ese visitorId. */
+export function isVisibleToVisitor(payload: unknown, visitorId: string): boolean {
+  if (typeof payload !== "object" || payload === null) return false;
+  return (payload as Record<string, unknown>).visitorId === visitorId;
+}
+
 const listeners = new Set<EventListener>();
 const HISTORY_SIZE = 200;
 const history: HistoryEntry[] = [];
@@ -35,7 +41,13 @@ export function subscribeEvents(listener: EventListener): () => void {
 }
 
 /** Últimos eventos, más recientes primero, limitados a `limit`. */
-export function getEventHistory(limit = 50): HistoryEntry[] {
+export function getEventHistory(limit = 50, visitorId?: string | null): HistoryEntry[] {
   const safeLimit = Math.max(0, Math.min(Math.trunc(limit), HISTORY_SIZE));
-  return history.slice(-safeLimit).reverse();
+  const entries = history.slice(-safeLimit).reverse();
+  if (!visitorId) return entries;
+  // El widget público solo puede recuperar eventos etiquetados con su visitante.
+  return entries.filter((entry) => {
+    const payload = entry.payload as Record<string, unknown> | null;
+    return Boolean(payload && payload.visitorId === visitorId);
+  });
 }

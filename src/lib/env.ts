@@ -8,6 +8,10 @@ const EnvSchema = z.object({
   APP_URL: z.string().default("http://localhost:3000"),
   INGEST_TOKEN: z.string().default("dev-ingest-token"),
   CRON_SECRET: z.string().default("dev-cron-secret"),
+  // Token para la API REST propia (Bearer). Vacío desactiva el acceso externo.
+  API_ACCESS_TOKEN: z.string().default(""),
+  // Token compartido con n8n para el webhook de respuesta. Vacío lo desactiva.
+  N8N_WEBHOOK_TOKEN: z.string().default(""),
 
   OPENROUTER_API_KEY: z.string().default(""),
   OPENROUTER_MODEL: z.string().default("openai/gpt-4o-mini"),
@@ -65,3 +69,27 @@ export const aiEnabled = env.AI_ENABLED === "true" && env.OPENROUTER_API_KEY.len
 export const approverChatIds = env.TELEGRAM_APPROVER_CHAT_IDS.split(",")
   .map((v) => v.trim())
   .filter(Boolean);
+
+/** Defaults only valid while developing. En producción deben sustituirse. */
+const INSECURE_DEFAULTS = [
+  ["JWT_SECRET", "dev-only-change-me"],
+  ["INGEST_TOKEN", "dev-ingest-token"],
+  ["CRON_SECRET", "dev-cron-secret"],
+  ["SEED_OWNER_PASSWORD", "nexo123"],
+] as const;
+
+export function insecureProductionSecrets(): string[] {
+  if (!isProd) return [];
+  return INSECURE_DEFAULTS.filter(([key, placeholder]) => process.env[key] === placeholder).map(([key]) => key);
+}
+
+/**
+ * Se llama en las rutas sensibles (no en el build) para que un despliegue con
+ * secretos de ejemplo no quede abierto. Falla rápido y sin revelar valores.
+ */
+export function assertProductionSecrets(): void {
+  const bad = insecureProductionSecrets();
+  if (bad.length > 0) {
+    throw new Error(`CONFIGURACIÓN_INSEGURA: sustituye antes de desplegar: ${bad.join(", ")}`);
+  }
+}

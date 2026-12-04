@@ -2,13 +2,14 @@
  * Autenticación de agentes: contraseñas con bcrypt y sesiones JWT HS256 (jose).
  * El token viaja en la cookie `nexo_token` o en `Authorization: Bearer`.
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 import { compare, hash } from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
-import { eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { agents, type Agent } from "@/db/schema";
 import { db } from "@/lib/db";
-import { env } from "@/lib/env";
+import { env, assertProductionSecrets } from "@/lib/env";
 
 export const TOKEN_COOKIE = "nexo_token";
 const TOKEN_TTL = "7d";
@@ -85,9 +86,32 @@ export async function getAgentFromRequest(req: Request): Promise<Agent | null> {
   }
 }
 
-/** Igual que getAgentFromRequest pero falla con `code = UNAUTHORIZED`. */
+/**
+ * Igual que getAgentFromRequest pero falla con `code = UNAUTHORIZED`.
+ * Acepta también el token de API (API_ACCESS_TOKEN) para sistemas externos:
+ * se resuelve al primer agente activo, sin exponer credenciales de Supabase.
+ */
 export async function requireAgent(req: Request): Promise<Agent> {
-  const agent = await getAgentFromRequest(req);
+  assertProductionSecrets();
+  let agent = await getAgentFromRequest(req);
+  if (!agent && env.API_ACCESS_TOKEN) {
+    const header = req.headers.get("authorization") ?? "";
+    const presented = header.toLowerCase().startsWith("bearer ") ? header.slice(7).trim() : "";
+    const matches =
+      presented.length > 0 &&
+      timingSafeEqual(
+        createHash("sha256").update(presented).digest(),
+        createHash("sha256").update(env.API_ACCESS_TOKEN).digest(),
+      );
+    if (matches) {
+      [agent] = await db
+        .select()
+        .from(agents)
+        .where(and(eq(agents.active, true)))
+        .orderBy(asc(agents.displayName))
+        .limit(1);
+    }
+  }
   if (!agent) {
     const error = new Error("Se requiere autenticación") as AuthError;
     error.code = "UNAUTHORIZED";
