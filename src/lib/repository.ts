@@ -101,7 +101,7 @@ function clampLimit(value: number | undefined, fallback: number, max = 200): num
 }
 
 /** El seed crea un único workspace; todas las consultas se aíslan con él. */
-async function getWorkspaceId(): Promise<string> {
+export async function getWorkspaceId(): Promise<string> {
   const [ws] = await db.select({ id: workspaces.id }).from(workspaces).orderBy(asc(workspaces.createdAt)).limit(1);
   if (!ws) throw new Error("No existe un workspace configurado. Ejecuta el seed primero.");
   return ws.id;

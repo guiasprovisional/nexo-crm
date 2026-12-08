@@ -117,3 +117,8 @@ Pendiente de auditoría externa: rotación de secretos de ejemplo y revisión de
 | Resolver con E, persiste tras recargar (botón pasa a "Reabrir") | ✅ |
 
 Datos: semilla ficticia `scripts/seed-demo.mjs` (contactos "(demo)", `@example.com`), base local.
+
+## Actualización 2026-12-08 — dashboard analítico
+
+- Nuevo `GET /api/analytics?days=7|14|30` (requiere sesión), datos reales de la BD.
+- `npx tsc --noEmit` ✅ · `npx vitest run` ✅ 31/31 · dashboard cargado en navegador con datos de la semilla ✅
