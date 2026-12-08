@@ -14,6 +14,7 @@ import {
   Menu,
   Plug,
   Radio,
+  Search,
   Settings2,
   ShieldCheck,
   Tags,
@@ -24,6 +25,7 @@ import {
 } from "lucide-react";
 import type { StatsView } from "@/lib/contracts";
 import { fetchApi, REFRESH_EVENT } from "./api";
+import { CommandPalette, openCommandPalette } from "./CommandPalette";
 
 type NavItem = { href: string; label: string; icon: LucideIcon };
 
@@ -54,7 +56,7 @@ const ALL_ITEMS = NAV_GROUPS.flatMap((group) => group.items);
 
 type HealthStatus = { status: string; service: string; time: string };
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, fullBleed = false }: { children: ReactNode; fullBleed?: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -242,7 +244,17 @@ export function AppShell({ children }: { children: ReactNode }) {
             <h1 className="truncate font-display text-base font-semibold tracking-[-0.03em] text-navy sm:text-lg">{title}</h1>
           </div>
 
-          <div className="ml-auto flex items-center gap-2 sm:gap-4">
+          <button
+            type="button"
+            onClick={openCommandPalette}
+            className="group ml-auto hidden h-9 w-72 items-center gap-2.5 rounded-[10px] border border-border bg-surface-2/80 px-3 text-left text-[0.8125rem] text-muted transition-colors hover:border-accent/30 hover:bg-surface md:flex"
+          >
+            <Search size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span className="flex-1">Buscar o ir a…</span>
+            <kbd className="kbd">Ctrl K</kbd>
+          </button>
+
+          <div className="ml-auto flex items-center gap-2 sm:gap-4 md:ml-0">
             <div
               className="hidden items-center gap-2 text-xs text-muted sm:flex"
               title={health ? `Última verificación: ${new Date(health.time).toLocaleTimeString("es")}` : "Sin verificación"}
@@ -285,9 +297,17 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main id="contenido" key={pathname} className="mx-auto w-full max-w-[1600px] animate-rise px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main
+          id="contenido"
+          key={pathname}
+          className={clsx(
+            "animate-rise",
+            fullBleed ? "h-[calc(100dvh-3.5rem)] overflow-hidden" : "mx-auto w-full max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8",
+          )}
+        >
           {children}
         </main>
+        <CommandPalette nav={ALL_ITEMS} />
       </div>
     </div>
   );

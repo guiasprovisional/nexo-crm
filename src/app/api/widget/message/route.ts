@@ -1,12 +1,14 @@
 import { CanonicalMessageSchema, CHANNEL_META } from "@/lib/contracts";
 import { getChannelConfig, ingestCanonicalMessage } from "@/lib/repository";
-import { ok, bad, handleError } from "../../_lib/http";
+import { ok, bad, handleError, rateLimit } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
 
 /** Endpoint público del widget: solo acepta el canal web y valida origen. */
 export async function POST(req: Request) {
   try {
+    const limited = rateLimit(req, "widget", 60, 60_000);
+    if (limited) return limited;
     const input = await req.json().catch(() => null);
     if (!input || typeof input !== "object") return bad("INVALID_BODY", "JSON inválido.", 400);
 

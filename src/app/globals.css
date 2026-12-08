@@ -221,6 +221,20 @@ h4 {
     color: var(--color-muted);
   }
 
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.25rem;
+    padding: 0 0.375rem;
+    border: 1px solid var(--color-border);
+    border-bottom-width: 2px;
+    border-radius: 6px;
+    background: var(--color-surface);
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
+    color: var(--color-muted);
+  }
+
   .tabular {
     font-variant-numeric: tabular-nums;
   }

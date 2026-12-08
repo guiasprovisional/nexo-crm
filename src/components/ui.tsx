@@ -241,3 +241,35 @@ export function Toggle({
     </button>
   );
 }
+
+const AVATAR_TINTS = [
+  ["#E8F0FF", "#0052CC"],
+  ["#EAF2FF", "#0866FF"],
+  ["#E9EDF5", "#14233C"],
+  ["#EEF1F7", "#33415C"],
+  ["#E6F4FF", "#0A5FA8"],
+  ["#F1EEFF", "#4B3FB3"],
+];
+
+/** Avatar con iniciales y tono estable derivado del nombre (sin fotos de terceros). */
+export function Avatar({ name, size = 32 }: { name: string; size?: number }) {
+  const clean = name.replace(/\(demo\)/i, "").trim() || "?";
+  const initials = clean
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+  let hash = 0;
+  for (const char of clean) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  const [bg, fg] = AVATAR_TINTS[hash % AVATAR_TINTS.length];
+  return (
+    <span
+      aria-hidden="true"
+      className="grid shrink-0 place-items-center rounded-full font-display font-semibold tracking-[-0.02em] ring-1 ring-inset ring-black/[0.04]"
+      style={{ width: size, height: size, background: bg, color: fg, fontSize: Math.round(size * 0.36) }}
+    >
+      {initials}
+    </span>
+  );
+}

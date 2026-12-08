@@ -1,7 +1,6 @@
 "use client";
 
 import clsx from "clsx";
-import { Bot, UserRound } from "lucide-react";
 import {
   type AgentView,
   type AutomationMode,
@@ -10,9 +9,7 @@ import {
   type LabelView,
   type Priority,
 } from "@/lib/contracts";
-import { Toggle } from "../ui";
-import { PRIORITY_LABEL, STATUS_LABEL, STATUS_TONE } from "./format";
-import { Badge } from "../ui";
+import { PRIORITY_LABEL } from "./format";
 
 export type ConversationPatch = {
   status?: ConversationStatus;
@@ -30,7 +27,6 @@ type Props = {
   onPatch: (patch: ConversationPatch) => void;
 };
 
-const STATUSES: ConversationStatus[] = ["open", "pending", "resolved"];
 const PRIORITIES: Priority[] = ["low", "normal", "high", "urgent"];
 
 export function ConversationControls({ conversation, agents, labels, busy, onPatch }: Props) {
@@ -45,37 +41,9 @@ export function ConversationControls({ conversation, agents, labels, busy, onPat
 
   return (
     <section aria-labelledby="gestion-conversacion" className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 id="gestion-conversacion" className="eyebrow">
-          Gestión de la conversación
-        </h3>
-        <Badge tone={STATUS_TONE[conversation.status]}>{STATUS_LABEL[conversation.status]}</Badge>
-      </div>
-
-      <div>
-        <p className="label">Estado</p>
-        <div className="grid grid-cols-3 gap-1.5">
-          {STATUSES.map((status) => (
-            <button
-              key={status}
-              type="button"
-              disabled={busy}
-              aria-pressed={conversation.status === status}
-              onClick={() => {
-                if (conversation.status !== status) onPatch({ status });
-              }}
-              className={clsx(
-                "rounded-lg border px-1 py-1.5 text-[0.6875rem] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                conversation.status === status
-                  ? "border-accent/30 bg-accent/8 text-accent"
-                  : "border-border bg-surface text-muted hover:bg-surface-3 hover:text-text",
-              )}
-            >
-              {STATUS_LABEL[status]}
-            </button>
-          ))}
-        </div>
-      </div>
+      <h3 id="gestion-conversacion" className="eyebrow">
+        Gestión
+      </h3>
 
       <div className="grid grid-cols-2 gap-2">
         <div>
@@ -156,31 +124,6 @@ export function ConversationControls({ conversation, agents, labels, busy, onPat
         )}
       </div>
 
-      <div className="surface-2 p-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="flex items-center gap-1.5 text-[0.8125rem] font-semibold text-text">
-              {conversation.automationMode === "automatic" ? (
-                <Bot size={14} strokeWidth={1.75} className="text-accent" aria-hidden="true" />
-              ) : (
-                <UserRound size={14} strokeWidth={1.75} className="text-muted" aria-hidden="true" />
-              )}
-              {conversation.automationMode === "automatic" ? "Modo automático" : "Modo humano"}
-            </p>
-            <p className="mt-1 text-[0.6875rem] leading-relaxed text-muted">
-              {conversation.automationMode === "automatic"
-                ? "n8n y la IA pueden proponer respuestas, siempre sujetas a aprobación humana."
-                : "En modo humano n8n/IA no responde. Solo tú escribes a este contacto."}
-            </p>
-          </div>
-          <Toggle
-            checked={conversation.automationMode === "automatic"}
-            disabled={busy}
-            label="Modo automático (activado) o modo humano (desactivado)"
-            onChange={(checked) => onPatch({ automationMode: checked ? "automatic" : "human" })}
-          />
-        </div>
-      </div>
     </section>
   );
 }

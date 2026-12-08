@@ -57,6 +57,32 @@ export function safeEqualText(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
+/**
+ * Limitación ligera en memoria. En serverless es por instancia, por eso se
+ * usa solo como freno de fuerza bruta/spam; la defensa definitiva es el
+ * gateway de Vercel. No almacena IP en disco ni en logs.
+ */
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export function rateLimit(req: Request, scope: string, max: number, windowMs: number): Response | null {
+  const ip =
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    req.headers.get("x-real-ip") ||
+    "local";
+  const key = `${scope}:${ip}`;
+  const now = Date.now();
+  const current = rateBuckets.get(key);
+  if (!current || current.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return null;
+  }
+  current.count += 1;
+  if (current.count > max) {
+    return bad("RATE_LIMITED", "Demasiadas solicitudes. Inténtalo de nuevo en unos minutos.", 429);
+  }
+  return null;
+}
+
 /** Bearer token de un sistema externo (API REST o n8n). */
 export function requireBearerToken(req: Request, expected: string, code = "UNAUTHORIZED"): Response | null {
   if (!expected) return bad("NOT_CONFIGURED", "Esta integración no está configurada.", 503);

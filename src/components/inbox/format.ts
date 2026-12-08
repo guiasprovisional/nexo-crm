@@ -40,3 +40,25 @@ export const PRIORITY_TONE: Record<Priority, Tone> = {
   high: "warning",
   urgent: "danger",
 };
+
+/** Hora si es hoy, "ayer", o fecha corta. Pensado para listas densas. */
+export function shortTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (date.getTime() >= startOfToday) return format(date, "HH:mm", { locale: es });
+  if (date.getTime() >= startOfToday - 86_400_000) return "ayer";
+  return format(date, "d MMM", { locale: es });
+}
+
+/** Etiqueta de separador de día dentro del hilo. */
+export function dayLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (date.getTime() >= startOfToday) return "Hoy";
+  if (date.getTime() >= startOfToday - 86_400_000) return "Ayer";
+  return format(date, "EEEE d 'de' MMMM", { locale: es });
+}

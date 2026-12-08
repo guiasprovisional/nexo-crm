@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { Inbox as InboxIcon, Search, ShieldCheck } from "lucide-react";
+import { Inbox as InboxIcon, Keyboard, Search, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
 import {
   CHANNEL_META,
   SSE_EVENTS,
@@ -17,12 +17,13 @@ import {
   type MessageView,
 } from "@/lib/contracts";
 import { AppShell } from "@/components/AppShell";
+import { OPEN_CONVERSATION_EVENT } from "@/components/CommandPalette";
 import { fetchApi, jsonRequest, notifyRefresh } from "@/components/api";
 import { EmptyState, ErrorBanner, LoadingState } from "@/components/ui";
 import { ConversationItem } from "@/components/inbox/ConversationItem";
 import { DetailsPanel } from "@/components/inbox/DetailsPanel";
 import { type ConversationPatch } from "@/components/inbox/ConversationControls";
-import { Thread } from "@/components/inbox/Thread";
+import { Thread, type ThreadHandle } from "@/components/inbox/Thread";
 import { STATUS_LABEL } from "@/components/inbox/format";
 
 type StatusFilter = "all" | ConversationStatus;
@@ -68,18 +69,21 @@ export default function InboxPage() {
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [notesVersion, setNotesVersion] = useState(0);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const threadRef = useRef<ThreadHandle>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const loadConversations = useCallback(
     async (silent = false) => {
       if (!silent) setLoadingList(true);
       try {
-        const params = new URLSearchParams();
-        if (statusFilter !== "all") params.set("status", statusFilter);
-        if (channelFilter !== "all") params.set("channel", channelFilter);
-        const search = params.toString();
-        const list = await fetchApi<ConversationView[]>(`/api/conversations${search ? `?${search}` : ""}`);
+        // Se trae todo y se filtra en cliente: así los contadores de cada pestaña son reales.
+        const list = await fetchApi<ConversationView[]>("/api/conversations?limit=500");
         setConversations(list);
-        setSelectedId((current) => current ?? list[0]?.id ?? null);
+        const fromUrl = new URLSearchParams(window.location.search).get("c");
+        setSelectedId((current) => current ?? (fromUrl && list.some((item) => item.id === fromUrl) ? fromUrl : list.find((item) => item.status !== "resolved")?.id ?? list[0]?.id ?? null));
         setListError(null);
       } catch (error) {
         setListError(messageFrom(error, "No se pudieron cargar las conversaciones."));
@@ -87,7 +91,7 @@ export default function InboxPage() {
         if (!silent) setLoadingList(false);
       }
     },
-    [statusFilter, channelFilter],
+    [],
   );
 
   const loadApprovals = useCallback(async () => {
@@ -231,15 +235,36 @@ export default function InboxPage() {
     };
   }, []);
 
-  const filtered = useMemo(() => {
+  const searched = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase("es");
-    if (!needle) return conversations;
-    return conversations.filter((item) =>
-      [item.contactName, item.lastMessage, item.subject ?? "", item.channel].some((value) =>
-        value.toLocaleLowerCase("es").includes(needle),
-      ),
+    return conversations.filter(
+      (item) =>
+        (channelFilter === "all" || item.channel === channelFilter) &&
+        (!needle ||
+          [item.contactName, item.lastMessage, item.subject ?? "", item.channel, ...item.labels].some((value) =>
+            value.toLocaleLowerCase("es").includes(needle),
+          )),
     );
-  }, [conversations, query]);
+  }, [conversations, query, channelFilter]);
+
+  const counts = useMemo(() => {
+    const result: Record<StatusFilter, number> = { all: searched.length, open: 0, pending: 0, resolved: 0 };
+    for (const item of searched) result[item.status] += 1;
+    return result;
+  }, [searched]);
+
+  const filtered = useMemo(
+    () =>
+      searched
+        .filter((item) => statusFilter === "all" || item.status === statusFilter)
+        .sort((a, b) => {
+          const unread = Number(b.unread > 0) - Number(a.unread > 0);
+          return unread || new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime();
+        }),
+    [searched, statusFilter],
+  );
+
+  const labelColors = useMemo(() => Object.fromEntries(labels.map((label) => [label.name, label.color])), [labels]);
 
   async function handleSend(text: string) {
     if (!selectedId) return;
@@ -299,104 +324,198 @@ export default function InboxPage() {
     }
   }
 
+  async function handleNote(text: string): Promise<boolean> {
+    const contactId = activeConversation?.contactId;
+    if (!contactId) return false;
+    setComposerError(null);
+    try {
+      await fetchApi<unknown>(`/api/contacts/${contactId}/notes`, jsonRequest("POST", { body: text }));
+      setNotesVersion((value) => value + 1);
+      return true;
+    } catch (error) {
+      setComposerError(messageFrom(error, "No se pudo guardar la nota."));
+      return false;
+    }
+  }
+
   function selectConversation(id: string) {
     setSelectedId(id);
     setMobileStep("thread");
+    window.history.replaceState(null, "", `/inbox?c=${id}`);
   }
 
-  const current = activeConversation ?? conversations.find((item) => item.id === selectedId) ?? null;
+  // Atajos tipo Linear: J/K navegan, E resuelve, R responde, / busca, ? ayuda.
+  const shortcutState = useRef({
+    filtered,
+    selectedId,
+    current: null as ConversationView | null,
+    select: (_id: string) => {},
+    patch: (_patch: ConversationPatch) => {},
+  });
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const { filtered: list, selectedId: id, current: conv, select, patch } = shortcutState.current;
+      const index = list.findIndex((item) => item.id === id);
+      const key = event.key.toLowerCase();
+      if (key === "j" || key === "arrowdown") {
+        const next = list[Math.min(index + 1, list.length - 1)];
+        if (next) select(next.id);
+      } else if (key === "k" || key === "arrowup") {
+        const prev = list[Math.max(index - 1, 0)];
+        if (prev) select(prev.id);
+      } else if (key === "e" && conv) {
+        patch({ status: conv.status === "resolved" ? "open" : "resolved" });
+      } else if (key === "r") {
+        threadRef.current?.focusComposer();
+      } else if (key === "/") {
+        searchRef.current?.focus();
+      } else if (key === "?") {
+        setShowShortcuts((value) => !value);
+      } else if (key === "escape") {
+        setShowShortcuts(false);
+      } else return;
+      event.preventDefault();
+    };
+    const onOpen = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      if (id) shortcutState.current.select(id);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener(OPEN_CONVERSATION_EVENT, onOpen);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener(OPEN_CONVERSATION_EVENT, onOpen);
+    };
+  }, []);
+
+  const current =
+    (activeConversation?.id === selectedId ? activeConversation : null) ??
+    conversations.find((item) => item.id === selectedId) ??
+    null;
+  shortcutState.current = {
+    filtered,
+    selectedId,
+    current,
+    select: selectConversation,
+    patch: (patch) => void patchConversation(patch),
+  };
 
   return (
-    <AppShell>
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="eyebrow">Centro de operaciones</p>
-          <h2 className="mt-2 text-2xl font-semibold sm:text-[1.75rem]">Un solo inbox</h2>
-          <p className="mt-2 max-w-2xl text-sm text-muted">
-            Todas tus conversaciones, con respuestas de IA siempre supervisadas por una persona.
-          </p>
-        </div>
-        <p className="inline-flex items-center gap-2 text-xs text-muted">
-          <span className={clsx("size-2 rounded-full", streamMode === "live" ? "bg-success" : "bg-warning")} aria-hidden="true" />
-          {streamMode === "live" ? "Actualizaciones en vivo" : "Actualizando cada 5 segundos"}
-        </p>
-      </div>
-
-      {listError ? <ErrorBanner message={listError} onRetry={() => void loadConversations()} /> : null}
-
-      <div className="flex h-[calc(100dvh-11rem)] min-h-[520px] overflow-hidden rounded-card border border-border bg-surface shadow-[0_1px_2px_rgb(26_29_33/0.03)] xl:grid xl:grid-cols-[320px_minmax(0,1fr)_340px]">
+    <AppShell fullBleed>
+      <div
+        className={clsx(
+          "flex h-full min-h-0 xl:grid",
+          detailsOpen ? "xl:grid-cols-[300px_minmax(0,1fr)_300px] 2xl:grid-cols-[340px_minmax(0,1fr)_340px]" : "xl:grid-cols-[300px_minmax(0,1fr)] 2xl:grid-cols-[340px_minmax(0,1fr)]",
+        )}
+      >
         <section
           aria-label="Lista de conversaciones"
           className={clsx(
-            "w-full shrink-0 flex-col border-b border-border xl:flex xl:w-auto xl:border-b-0 xl:border-r",
+            "min-h-0 w-full shrink-0 flex-col border-r border-border bg-surface-2/70 backdrop-blur xl:flex xl:w-auto",
             mobileStep === "list" ? "flex" : "hidden",
           )}
         >
-          <div className="shrink-0 space-y-3 border-b border-border bg-surface-2 px-4 py-4">
+          <div className="shrink-0 space-y-3 px-3 pb-3 pt-4">
+            <div className="flex items-center justify-between px-1">
+              <h2 className="font-display text-[1.0625rem] font-semibold tracking-[-0.03em] text-navy">Bandeja</h2>
+              <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-muted" title={streamMode === "live" ? "Conectado en tiempo real" : "Actualizando cada 5 segundos"}>
+                <span className="relative flex size-2">
+                  {streamMode === "live" ? <span className="absolute inline-flex size-full animate-ping rounded-full bg-accent opacity-50" /> : null}
+                  <span className={clsx("relative inline-flex size-2 rounded-full", streamMode === "live" ? "bg-accent" : "bg-muted")} />
+                </span>
+                {streamMode === "live" ? "En vivo" : "Sondeo 5 s"}
+              </span>
+            </div>
+
             <div className="relative">
-              <Search size={16} strokeWidth={1.75} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
+              <Search size={15} strokeWidth={1.75} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
               <label htmlFor="buscar-conversaciones" className="sr-only">
                 Buscar conversaciones
               </label>
               <input
                 id="buscar-conversaciones"
+                ref={searchRef}
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Buscar por nombre o mensaje"
-                className="input pl-9"
+                onKeyDown={(event) => event.key === "Escape" && event.currentTarget.blur()}
+                placeholder="Buscar nombre, mensaje o etiqueta"
+                className="input !min-h-9 bg-surface pl-9 pr-8"
               />
+              <kbd className="kbd pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2">/</kbd>
             </div>
-            <div className="flex gap-1 overflow-x-auto pb-1">
-              {STATUS_FILTERS.map((filter) => (
-                <button
-                  key={filter.value}
-                  type="button"
-                  onClick={() => setStatusFilter(filter.value)}
-                  aria-pressed={statusFilter === filter.value}
-                  className={clsx(
-                    "shrink-0 rounded-full px-3 py-1.5 text-xs font-medium transition-colors",
-                    statusFilter === filter.value
-                      ? "bg-accent/10 font-semibold text-accent"
-                      : "text-muted hover:bg-surface-3 hover:text-text",
-                  )}
-                >
-                  {filter.label}
-                </button>
-              ))}
-            </div>
+
             <div className="flex items-center gap-2">
+              <div className="flex flex-1 rounded-[10px] bg-surface-3/80 p-0.5" role="tablist" aria-label="Estado">
+                {STATUS_FILTERS.map((filter) => {
+                  const active = statusFilter === filter.value;
+                  return (
+                    <button
+                      key={filter.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setStatusFilter(filter.value)}
+                      className={clsx(
+                        "flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[0.6875rem] font-medium transition-all",
+                        active ? "bg-surface text-navy shadow-[0_1px_3px_rgb(20_35_60/0.12)]" : "text-muted hover:text-text",
+                      )}
+                    >
+                      {filter.value === "all" ? "Todas" : filter.label.replace(/a$/, "as").replace("Pendiente", "Pendientes")}
+                      <span className={clsx("tabular font-mono text-[0.625rem]", active ? "text-accent" : "text-muted/70")}>{counts[filter.value]}</span>
+                    </button>
+                  );
+                })}
+              </div>
               <label htmlFor="filtro-canal" className="sr-only">
                 Filtrar por canal
               </label>
-              <select
-                id="filtro-canal"
-                value={channelFilter}
-                onChange={(event) => setChannelFilter(event.target.value as ChannelType | "all")}
-                className="input min-h-9 py-1 text-xs"
-              >
-                <option value="all">Todos los canales</option>
-                {CHANNEL_OPTIONS.map((type) => (
-                  <option key={type} value={type}>
-                    {CHANNEL_META[type].label}
-                  </option>
-                ))}
-              </select>
+              <div className="relative">
+                <SlidersHorizontal size={13} strokeWidth={1.75} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
+                <select
+                  id="filtro-canal"
+                  value={channelFilter}
+                  onChange={(event) => setChannelFilter(event.target.value as ChannelType | "all")}
+                  className={clsx(
+                    "h-8 w-[5.5rem] appearance-none rounded-[10px] border bg-surface pl-6 pr-1 text-[0.6875rem]",
+                    channelFilter === "all" ? "border-border text-muted" : "border-accent/40 text-accent",
+                  )}
+                >
+                  <option value="all">Canal</option>
+                  {CHANNEL_OPTIONS.map((type) => (
+                    <option key={type} value={type}>
+                      {CHANNEL_META[type].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          {listError ? (
+            <div className="px-3">
+              <ErrorBanner message={listError} onRetry={() => void loadConversations()} />
+            </div>
+          ) : null}
+
+          <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
             {loadingList ? (
               <LoadingState label="Cargando conversaciones…" />
             ) : filtered.length === 0 ? (
               <EmptyState
                 icon={InboxIcon}
-                title="No hay conversaciones todavía"
-                description="Conecta un canal para empezar. También puedes ajustar los filtros de esta lista."
+                title={conversations.length === 0 ? "No hay conversaciones todavía" : "Nada con estos filtros"}
+                description={conversations.length === 0 ? "Conecta un canal para empezar a recibir mensajes." : "Prueba otra pestaña, canal o búsqueda."}
                 action={
-                  <Link href="/canales" className="btn-secondary">
-                    Configurar canales
-                  </Link>
+                  conversations.length === 0 ? (
+                    <Link href="/integraciones" className="btn-secondary">
+                      Conectar un canal
+                    </Link>
+                  ) : undefined
                 }
               />
             ) : (
@@ -405,47 +524,65 @@ export default function InboxPage() {
                   key={conversation.id}
                   conversation={conversation}
                   active={conversation.id === selectedId}
+                  labelColors={labelColors}
                   onSelect={selectConversation}
                 />
               ))
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowShortcuts(true)}
+            className="hidden shrink-0 items-center gap-2 border-t border-border px-4 py-2.5 text-[0.6875rem] text-muted hover:text-text xl:flex"
+          >
+            <Keyboard size={13} strokeWidth={1.75} aria-hidden="true" />
+            Atajos de teclado
+            <kbd className="kbd ml-auto">?</kbd>
+          </button>
         </section>
 
-        <div
-          className={clsx(
-            "min-h-0 min-w-0 flex-1 xl:flex",
-            mobileStep === "thread" ? "flex" : "hidden",
-          )}
-        >
-          {selectedId ? (
-            loadingThread ? (
+        <div className={clsx("min-h-0 min-w-0 flex-1 xl:flex", mobileStep === "thread" ? "flex" : "hidden")}>
+          {selectedId && current ? (
+            loadingThread && messages.length === 0 ? (
               <LoadingState label="Abriendo conversación…" />
             ) : (
               <Thread
-                contactName={current?.contactName ?? "Conversación"}
-                channel={current?.channel ?? null}
+                ref={threadRef}
+                conversation={current}
                 messages={messages}
                 sending={sending}
-                error={composerError}
+                busy={patching}
+                error={composerError ?? patchError}
+                detailsOpen={detailsOpen}
                 onSend={(text) => void handleSend(text)}
+                onNote={handleNote}
+                onPatch={(patch) => void patchConversation(patch)}
                 onBack={() => setMobileStep("list")}
-                onOpenDetails={() => setMobileStep("panel")}
+                onToggleDetails={() => {
+                  setDetailsOpen((value) => !value);
+                  setMobileStep((step) => (step === "panel" ? "thread" : "panel"));
+                }}
               />
             )
           ) : (
             <EmptyState
               icon={ShieldCheck}
               title="Selecciona una conversación"
-              description="El hilo y las aprobaciones pendientes aparecerán aquí."
+              description="Usa J y K para moverte entre conversaciones, o Ctrl K para buscar."
             />
           )}
         </div>
 
         <div
-          className={clsx("min-h-0 w-full xl:flex xl:w-auto", mobileStep === "panel" ? "flex" : "hidden")}
+          className={clsx(
+            "min-h-0 w-full min-w-0 overflow-hidden border-l border-border bg-surface-2/40",
+            detailsOpen ? "xl:flex" : "xl:hidden",
+            mobileStep === "panel" ? "flex" : "hidden",
+          )}
         >
           <DetailsPanel
+            key={`${current?.id ?? "none"}:${notesVersion}`}
             contact={contact}
             conversation={current}
             approvals={approvals}
@@ -462,6 +599,35 @@ export default function InboxPage() {
           />
         </div>
       </div>
+
+      {showShortcuts ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Atajos de teclado">
+          <button type="button" aria-label="Cerrar" className="absolute inset-0 bg-navy/25 backdrop-blur-[2px]" onClick={() => setShowShortcuts(false)} />
+          <div className="relative w-full max-w-sm animate-rise rounded-2xl border border-border bg-surface p-5 shadow-[0_24px_80px_-20px_rgb(20_35_60/0.45)]">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="font-display text-base font-semibold text-navy">Atajos de teclado</h2>
+              <button type="button" onClick={() => setShowShortcuts(false)} className="rounded-md p-1 text-muted hover:bg-surface-3" aria-label="Cerrar">
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <dl className="space-y-2.5 text-[0.8125rem]">
+              {[
+                ["Ctrl K", "Buscar o ir a cualquier sección"],
+                ["J / K", "Siguiente / anterior conversación"],
+                ["R", "Escribir respuesta"],
+                ["E", "Resolver o reabrir"],
+                ["/", "Buscar en la bandeja"],
+                ["?", "Mostrar esta ayuda"],
+              ].map(([keys, text]) => (
+                <div key={keys} className="flex items-center justify-between gap-4">
+                  <dt className="text-muted">{text}</dt>
+                  <dd><kbd className="kbd">{keys}</kbd></dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </div>
+      ) : null}
     </AppShell>
   );
 }
