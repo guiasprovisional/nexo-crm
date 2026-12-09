@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import {
   ArrowLeft,
@@ -13,7 +13,9 @@ import {
   Paperclip,
   RotateCcw,
   Send,
+  Sparkles,
   StickyNote,
+  Zap,
   UserRound,
 } from "lucide-react";
 import { CHANNEL_META, type ConversationView, type MessageView } from "@/lib/contracts";
@@ -22,6 +24,8 @@ import { Avatar, ErrorBanner } from "../ui";
 import type { ConversationPatch } from "./ConversationControls";
 import { SlaChip } from "./SlaChip";
 import { STATUS_LABEL, clockTime, dayLabel } from "./format";
+import { analyzeConversation, fillTemplate } from "@/lib/insights";
+import { loadQuickReplies, type QuickReply } from "./quickReplies";
 
 type Props = {
   conversation: ConversationView;
@@ -48,8 +52,30 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread(
   const [draft, setDraft] = useState("");
   const [mode, setMode] = useState<"reply" | "note">("reply");
   const [noteSaved, setNoteSaved] = useState(false);
+  const [replies, setReplies] = useState<QuickReply[]>([]);
+  const [slashIndex, setSlashIndex] = useState(0);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => setReplies(loadQuickReplies()), []);
+
+  const firstName = conversation.contactName.replace(/\s*\(demo\)/i, "").split(" ")[0] ?? "";
+  const vars = { nombre: firstName, agente: "tu asesor" };
+  const insight = useMemo(
+    () => analyzeConversation(messages, { priority: conversation.priority }),
+    [messages, conversation.priority],
+  );
+  const slashQuery = mode === "reply" && /^\/\S*$/.test(draft) ? draft.slice(1).toLowerCase() : null;
+  const slashMatches =
+    slashQuery === null
+      ? []
+      : replies.filter((r) => r.shortcut.includes(slashQuery) || r.title.toLowerCase().includes(slashQuery)).slice(0, 6);
+
+  function applyText(text: string) {
+    setDraft(fillTemplate(text, vars));
+    setSlashIndex(0);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }
 
   useImperativeHandle(ref, () => ({ focusComposer: () => composerRef.current?.focus() }), []);
 
@@ -79,6 +105,19 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread(
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (slashMatches.length) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : -1;
+        setSlashIndex((i) => (i + step + slashMatches.length) % slashMatches.length);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        applyText(slashMatches[Math.min(slashIndex, slashMatches.length - 1)].body);
+        return;
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       void submit();
@@ -279,6 +318,55 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread(
       <div className="shrink-0 px-4 pb-4 sm:px-8">
         <div className="mx-auto max-w-3xl">
           {error ? <ErrorBanner message={error} /> : null}
+          {mode === "reply" && messages.some((m) => m.direction === "inbound") ? (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-accent to-accent-deep px-2 py-1 text-[0.625rem] font-semibold uppercase tracking-wider text-white shadow-sm">
+                <Sparkles size={11} aria-hidden="true" />
+                Copiloto
+              </span>
+              <span className="rounded-full border border-border bg-surface px-2 py-1 text-[0.6875rem] text-navy">{insight.intentLabel}</span>
+              <span className={clsx("rounded-full border px-2 py-1 text-[0.6875rem]", insight.sentiment === "negativo" ? "border-danger/30 bg-danger/5 text-danger" : "border-border bg-surface text-muted")}>
+                {insight.sentiment === "positivo" ? "😊 Positivo" : insight.sentiment === "negativo" ? "Tono negativo" : "Tono neutral"}
+              </span>
+              {insight.suggestions.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => applyText(s)}
+                  title={fillTemplate(s, vars)}
+                  className="max-w-[16rem] truncate rounded-full border border-accent/25 bg-accent/5 px-2.5 py-1 text-[0.6875rem] text-accent transition hover:border-accent/50 hover:bg-accent/10"
+                >
+                  {fillTemplate(s, vars)}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="relative">
+          {slashMatches.length ? (
+            <div role="listbox" aria-label="Respuestas rápidas" className="animate-rise absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border border-border bg-surface shadow-[0_18px_40px_-16px_rgb(20_35_60/0.35)]">
+              <p className="flex items-center gap-1.5 border-b border-border px-3 py-2 text-[0.625rem] font-semibold uppercase tracking-wider text-muted">
+                <Zap size={11} className="text-accent" aria-hidden="true" />
+                Respuestas rápidas · ↑↓ y Enter
+              </p>
+              {slashMatches.map((r, i) => (
+                <button
+                  key={r.shortcut}
+                  type="button"
+                  role="option"
+                  aria-selected={i === slashIndex}
+                  onMouseEnter={() => setSlashIndex(i)}
+                  onClick={() => applyText(r.body)}
+                  className={clsx("flex w-full items-start gap-3 px-3 py-2 text-left", i === slashIndex ? "bg-accent/8 bg-[#EEF4FF]" : "")}
+                >
+                  <code className="mt-0.5 shrink-0 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[0.6875rem] text-accent">/{r.shortcut}</code>
+                  <span className="min-w-0">
+                    <span className="block text-[0.75rem] font-medium text-navy">{r.title}</span>
+                    <span className="block truncate text-[0.6875rem] text-muted">{fillTemplate(r.body, vars)}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
           <form
             onSubmit={(event) => void submit(event)}
             className={clsx(
@@ -335,7 +423,10 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread(
               ref={composerRef}
               rows={2}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setSlashIndex(0);
+              }}
               onKeyDown={handleKeyDown}
               placeholder={
                 mode === "note"
@@ -346,7 +437,7 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread(
             />
             <div className="flex items-center gap-3 px-3 pb-2.5">
               <span className="text-[0.6875rem] text-muted">
-                <kbd className="kbd">Enter</kbd> {mode === "note" ? "guardar" : "enviar"} · <kbd className="kbd">Shift</kbd>+<kbd className="kbd">Enter</kbd> salto
+                <kbd className="kbd">Enter</kbd> {mode === "note" ? "guardar" : "enviar"} · <kbd className="kbd">Shift</kbd>+<kbd className="kbd">Enter</kbd> salto{mode === "reply" ? <> · <kbd className="kbd">/</kbd> respuestas rápidas</> : null}
               </span>
               {noteSaved ? <span className="text-[0.6875rem] font-medium text-navy">Nota guardada en la ficha</span> : null}
               <button
@@ -359,6 +450,7 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread(
               </button>
             </div>
           </form>
+          </div>
         </div>
       </div>
     </section>

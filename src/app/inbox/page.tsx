@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { Inbox as InboxIcon, Keyboard, Search, ShieldCheck, SlidersHorizontal, X } from "lucide-react";
+import { CheckCircle2, Clock3, Inbox as InboxIcon, Keyboard, Search, ShieldCheck, SlidersHorizontal, UserRound, X } from "lucide-react";
 import {
   CHANNEL_META,
   SSE_EVENTS,
@@ -21,6 +21,7 @@ import { OPEN_CONVERSATION_EVENT } from "@/components/CommandPalette";
 import { fetchApi, jsonRequest, notifyRefresh } from "@/components/api";
 import { EmptyState, ErrorBanner, LoadingState } from "@/components/ui";
 import { ConversationItem } from "@/components/inbox/ConversationItem";
+import { analyzeConversation } from "@/lib/insights";
 import { DetailsPanel } from "@/components/inbox/DetailsPanel";
 import { type ConversationPatch } from "@/components/inbox/ConversationControls";
 import { Thread, type ThreadHandle } from "@/components/inbox/Thread";
@@ -65,6 +66,8 @@ export default function InboxPage() {
   const [patchError, setPatchError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [patching, setPatching] = useState(false);
+  const [bulk, setBulk] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -324,6 +327,35 @@ export default function InboxPage() {
     }
   }
 
+  function toggleBulk(id: string) {
+    setBulk((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function bulkPatch(patch: ConversationPatch) {
+    if (!bulk.size || bulkBusy) return;
+    setBulkBusy(true);
+    setPatchError(null);
+    const ids = [...bulk];
+    const results = await Promise.allSettled(
+      ids.map((id) => fetchApi<ConversationView>(`/api/conversations/${id}`, jsonRequest("PATCH", patch))),
+    );
+    const updated = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    const byId = new Map(updated.map((u) => [u.id, u]));
+    setConversations((current) => current.map((item) => byId.get(item.id) ?? item));
+    setActiveConversation((current) => (current && byId.get(current.id)) || current);
+    const failed = results.length - updated.length;
+    if (failed) setPatchError(`${failed} de ${results.length} conversaciones no se pudieron actualizar.`);
+    setBulk(new Set());
+    setBulkBusy(false);
+    notifyRefresh();
+    void loadConversations(true);
+  }
+
   async function handleNote(text: string): Promise<boolean> {
     const contactId = activeConversation?.contactId;
     if (!contactId) return false;
@@ -496,6 +528,27 @@ export default function InboxPage() {
             </div>
           </div>
 
+          {bulk.size ? (
+            <div className="animate-rise mx-3 mb-2 flex flex-wrap items-center gap-1.5 rounded-xl bg-navy px-3 py-2 text-white shadow-lg">
+              <span className="mr-auto text-[0.75rem] font-medium">{bulk.size} seleccionada{bulk.size === 1 ? "" : "s"}</span>
+              <button type="button" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "resolved" })} className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[0.6875rem] hover:bg-white/20">
+                <CheckCircle2 size={12} aria-hidden="true" /> Resolver
+              </button>
+              <button type="button" disabled={bulkBusy} onClick={() => void bulkPatch({ status: "pending" })} className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[0.6875rem] hover:bg-white/20">
+                <Clock3 size={12} aria-hidden="true" /> Pendiente
+              </button>
+              <button type="button" disabled={bulkBusy} onClick={() => void bulkPatch({ automationMode: "human" })} className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[0.6875rem] hover:bg-white/20">
+                <UserRound size={12} aria-hidden="true" /> Humano
+              </button>
+              <button type="button" onClick={() => setBulk(new Set(filtered.map((c) => c.id)))} className="rounded-md px-2 py-1 text-[0.6875rem] text-white/70 hover:text-white">
+                Todas
+              </button>
+              <button type="button" aria-label="Cancelar selección" onClick={() => setBulk(new Set())} className="rounded-md p-1 text-white/70 hover:text-white">
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
           {listError ? (
             <div className="px-3">
               <ErrorBanner message={listError} onRetry={() => void loadConversations()} />
@@ -519,15 +572,35 @@ export default function InboxPage() {
                 }
               />
             ) : (
-              filtered.map((conversation) => (
-                <ConversationItem
-                  key={conversation.id}
-                  conversation={conversation}
-                  active={conversation.id === selectedId}
-                  labelColors={labelColors}
-                  onSelect={selectConversation}
-                />
-              ))
+              filtered.map((conversation) => {
+                const checked = bulk.has(conversation.id);
+                return (
+                  <div key={conversation.id} className="group/row relative">
+                    <ConversationItem
+                      conversation={conversation}
+                      active={conversation.id === selectedId}
+                      labelColors={labelColors}
+                      onSelect={bulk.size ? toggleBulk : selectConversation}
+                    />
+                    <label
+                      className={clsx(
+                        "absolute left-2 top-2 z-10 grid size-5 cursor-pointer place-items-center rounded-md border bg-surface shadow-sm transition",
+                        checked || bulk.size ? "opacity-100" : "opacity-0 group-hover/row:opacity-100 focus-within:opacity-100",
+                        checked ? "border-accent bg-accent text-white" : "border-border",
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        className="sr-only"
+                        checked={checked}
+                        onChange={() => toggleBulk(conversation.id)}
+                        aria-label={`Seleccionar conversación con ${conversation.contactName}`}
+                      />
+                      {checked ? <CheckCircle2 size={13} strokeWidth={2.5} aria-hidden="true" /> : null}
+                    </label>
+                  </div>
+                );
+              })
             )}
           </div>
 
@@ -596,6 +669,7 @@ export default function InboxPage() {
             onApprove={(id, editedText) => void decideApproval(id, "approve", editedText)}
             onReject={(id) => void decideApproval(id, "reject")}
             onBack={() => setMobileStep("thread")}
+            insight={current ? analyzeConversation(messages, { priority: current.priority, stage: contact?.lifecycleStage }) : null}
           />
         </div>
       </div>

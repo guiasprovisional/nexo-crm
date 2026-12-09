@@ -15,6 +15,8 @@ import { ChannelIcon } from "../ChannelIcon";
 import { STATUS_LABEL, shortTime } from "./format";
 import { InternalNotes } from "../InternalNotes";
 import { ApprovalCard } from "./ApprovalCard";
+import { InsightCard } from "./InsightCard";
+import type { Insight } from "@/lib/insights";
 import { ConversationControls, type ConversationPatch } from "./ConversationControls";
 
 type Props = {
@@ -31,6 +33,7 @@ type Props = {
   onApprove: (id: string, editedText?: string) => void;
   onReject: (id: string) => void;
   onBack: () => void;
+  insight?: Insight | null;
 };
 
 export function DetailsPanel({
@@ -47,6 +50,7 @@ export function DetailsPanel({
   onApprove,
   onReject,
   onBack,
+  insight,
 }: Props) {
   const nameById = new Map(conversations.map((item) => [item.id, item.contactName]));
   const sorted = [...approvals].sort((a, b) => {
@@ -134,6 +138,8 @@ export function DetailsPanel({
         ) : (
           <p className="text-sm text-muted">Selecciona una conversación para ver la ficha del contacto.</p>
         )}
+
+        {conversation && insight ? <InsightCard insight={insight} /> : null}
 
         {conversation ? (
           <ConversationControls conversation={conversation} agents={agents} labels={labels} busy={busy} onPatch={onPatch} />

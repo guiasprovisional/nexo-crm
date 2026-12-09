@@ -122,3 +122,16 @@ Datos: semilla ficticia `scripts/seed-demo.mjs` (contactos "(demo)", `@example.c
 
 - Nuevo `GET /api/analytics?days=7|14|30` (requiere sesión), datos reales de la BD.
 - `npx tsc --noEmit` ✅ · `npx vitest run` ✅ 31/31 · dashboard cargado en navegador con datos de la semilla ✅
+
+## Actualización 2026-12-08 — copiloto, respuestas rápidas y acciones en lote
+
+| Prueba | Resultado |
+|---|---|
+| `npx tsc --noEmit` | ✅ 0 errores |
+| `npx vitest run` | ✅ 35/35 (4 nuevas en `tests/insights.test.ts`) |
+| Copiloto: intención, tono y sugerencias sobre el composer | ✅ visto en navegador |
+| Tarjeta de inteligencia (lead score, urgencia, señales) | ✅ visto en navegador |
+| `/pre` + Enter inserta "Precio y formas de pago" con el nombre del contacto | ✅ |
+| Selección múltiple → "Pendiente" actualiza la BD | ✅ verificado por API |
+
+La inteligencia es local (reglas transparentes, sin IA externa ni costo).
