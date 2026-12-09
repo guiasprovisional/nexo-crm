@@ -135,3 +135,14 @@ Datos: semilla ficticia `scripts/seed-demo.mjs` (contactos "(demo)", `@example.c
 | Selección múltiple → "Pendiente" actualiza la BD | ✅ verificado por API |
 
 La inteligencia es local (reglas transparentes, sin IA externa ni costo).
+
+## Actualización 2026-12-08 — Kanban de conversaciones (`/kanban`)
+
+| Prueba | Resultado |
+|---|---|
+| `npx tsc --noEmit` | ✅ 0 errores |
+| `npx vitest run` | ✅ 35/35 |
+| Tablero por etapa de venta (Lead, Calificado, Negociando, Cliente) | ✅ visto en navegador |
+| Arrastrar y soltar (eventos de arrastre reales) guarda la etapa del contacto | ✅ Diego Castro → `qualified`, verificado por API |
+| Mover con el selector accesible guarda la etapa | ✅ Marco Díaz → `opportunity`, verificado por API |
+| Vista por estado (Abiertas, Pendientes, Resueltas) | ✅ visto en navegador |

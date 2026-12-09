@@ -7,6 +7,7 @@ import clsx from "clsx";
 import {
   Activity,
   Columns3,
+  KanbanSquare,
   Inbox,
   LayoutDashboard,
   Loader2,
@@ -35,6 +36,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
     items: [
       { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
       { href: "/inbox", label: "Bandeja", icon: Inbox },
+      { href: "/kanban", label: "Kanban", icon: KanbanSquare },
       { href: "/contactos", label: "Contactos", icon: UsersRound },
       { href: "/pipeline", label: "Pipeline", icon: Columns3 },
     ],
