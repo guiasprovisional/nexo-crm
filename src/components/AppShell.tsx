@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   Activity,
+  Bot,
   Columns3,
   KanbanSquare,
   Inbox,
@@ -45,6 +46,7 @@ const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Configuración",
     items: [
+      { href: "/asistente", label: "Asistente", icon: Bot },
       { href: "/equipos", label: "Equipos", icon: UsersRound },
       { href: "/etiquetas", label: "Etiquetas", icon: Tags },
       { href: "/automatizaciones", label: "Automatizaciones", icon: Workflow },

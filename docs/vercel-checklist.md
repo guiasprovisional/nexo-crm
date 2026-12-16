@@ -46,8 +46,7 @@ Clasificación usada en la tabla:
 | Núcleo | `INGEST_TOKEN` | Obligatoria + secreta | Aleatorio; sustituir `dev-ingest-token` |
 | Núcleo | `CRON_SECRET` | Obligatoria + secreta | Aleatorio; sustituir `dev-cron-secret` |
 | IA | `OPENROUTER_API_KEY` | Opcional + secreta | Key real; necesaria si `AI_ENABLED=true` |
-| IA | `OPENROUTER_MODEL` | Opcional | `openai/gpt-4o-mini` por defecto |
-| IA | `EMBEDDING_MODEL` | Opcional | `openai/text-embedding-3-small` por defecto |
+| IA | `OPENROUTER_MODEL` | Opcional | Un modelo `:free`; si se omite se usa la cadena gratuita del código |
 | IA | `AI_ENABLED` | Opcional | `true` o `false` |
 | IA | `AI_MAX_TOKENS` | Opcional | `600` por defecto |
 | IA | `AI_PROPOSAL_TTL_MINUTES` | Opcional | `30` por defecto; afecta al diseño del cron |

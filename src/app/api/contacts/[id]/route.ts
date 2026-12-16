@@ -1,7 +1,7 @@
 import { getContact, updateContact, recordAudit } from "@/lib/repository";
 import { deleteContact, findDuplicateContacts } from "@/lib/crm";
 import { ContactUpdateSchema } from "@/lib/contracts";
-import { requireAgent } from "@/lib/auth";
+import { isAdminRole, requireAgent } from "@/lib/auth";
 import { ok, bad, body, handleError } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
@@ -55,6 +55,9 @@ export async function PATCH(req: Request, { params }: Ctx) {
 export async function DELETE(req: Request, { params }: Ctx) {
   try {
     const agent = await requireAgent(req);
+    if (!isAdminRole(agent.role)) {
+      return bad("FORBIDDEN", "Solo un propietario o administrador puede eliminar contactos.", 403);
+    }
     const { id } = await params;
     const removed = await deleteContact(id);
     if (!removed) return bad("NOT_FOUND", "Contacto no encontrado.", 404);

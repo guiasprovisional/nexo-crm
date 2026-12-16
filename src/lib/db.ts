@@ -18,9 +18,13 @@ const globalForDb = globalThis as typeof globalThis & {
 
 function createClient(): DbClient {
   return postgres(env.DATABASE_URL, {
-    max: env.NODE_ENV === "production" ? 10 : 5,
+    // Cada instancia serverless abre su propio grupo: con 10 se agotaba el
+    // pooler de Supabase y las rutas respondían 500 en ráfagas.
+    max: env.NODE_ENV === "production" ? 3 : 5,
     idle_timeout: 20,
     connect_timeout: 10,
+    // El pooler en modo transacción no admite sentencias preparadas.
+    prepare: false,
   });
 }
 

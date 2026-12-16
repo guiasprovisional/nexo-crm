@@ -31,7 +31,6 @@ const HUMAN_PATTERNS = [
   "persona real",
   "persona de verdad",
   "atencion humana",
-  "asesor",
   "encargado",
   "encargada",
   "gerente",
@@ -48,6 +47,25 @@ const HUMAN_PATTERNS = [
   "talk to a person",
   "speak to someone",
   "speak to a person",
+];
+
+/**
+ * Frases en español con límites de palabra, para no confundir "recursos humanos",
+ * "operador de montacargas" o "una persona" (respuesta a "¿cuántos son?") con pedir un humano.
+ */
+const HUMAN_REGEXES = [
+  // "asesor", "asesora", "asesores"; no "asesorías", que es un servicio que se vende.
+  /\basesor(?:a|es|as)?\b/,
+  // "quiero un humano", "necesito una persona", "pásame con un operador" (no "no necesito...").
+  /(?<!\bno )\b(?:quiero|quisiera|necesito|ocupo|requiero|solicito|prefiero|pasame|comunicame|transfiereme)\s+(?:(?:hablar|chatear)\s+)?(?:(?:a|con)\s+)?(?:un|una|al)\s+(?:humano|persona|operador|operadora|agente|ejecutivo|ejecutiva)\b/,
+  // "hablar con un agente", "¿me comunicas con alguien?", "pasar con un ejecutivo".
+  // "a" solo con verbos de contacto: "pasar a alguien mi lugar" no pide un humano.
+  /\b(?:(?:hablar|chatear|platicar|comunicar|comunicas|comuniqueme|pasame|paseme|pasas|pasar|pasarme)\s+con|(?:comunicarme|transferir|transferirme|contactar)\s+(?:con|a))\s+(?:(?:un|una|algun|alguna|el|la)\s+)?(?:humano|operador|operadora|agente|ejecutivo|ejecutiva|alguien)\b/,
+  // "que me atienda alguien", "atiéndame una persona".
+  /\b(?:atienda|atiendame|atenderme)\s+(?:(?:un|una)\s+)?(?:humano|persona|operador|operadora|agente|alguien)\b/,
+  /\bno quiero (?:seguir )?(?:hablar|hablando|chatear|chateando) con (?:(?:un|una|el) )?(?:bot|robot|maquina)\b/,
+  // El mensaje completo es solo "operador", "un humano por favor", etc.
+  /^\W*(?:(?:un|una) )?(?:humano|operador|operadora|agente)(?:\W*por ?fa(?:vor)?)?\W*$/,
 ];
 
 export type Insight = {
@@ -169,7 +187,10 @@ export function classifyMessage(text: string): { intent: CrmIntent; sentiment: S
     return neg > pos ? "negativo" : pos > neg ? "positivo" : "neutral";
   };
 
-  if (HUMAN_PATTERNS.some((pattern) => normalized.includes(pattern))) {
+  if (
+    HUMAN_PATTERNS.some((pattern) => normalized.includes(pattern)) ||
+    HUMAN_REGEXES.some((pattern) => pattern.test(normalized))
+  ) {
     return { intent: "humano", sentiment: sentimentFor(false) };
   }
 

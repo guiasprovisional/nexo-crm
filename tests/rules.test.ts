@@ -92,3 +92,66 @@ describe("evaluateRules", () => {
     );
   });
 });
+
+describe("evento de la ingesta (aggregateType message)", () => {
+  const conversationId = "33333333-3333-3333-3333-333333333333";
+  const ingestEvent = (direction: string) => ({
+    type: "message.received",
+    aggregateType: "message",
+    aggregateId: "44444444-4444-4444-4444-444444444444",
+    payload: { conversationId, channel: "web", direction, text: "hola" },
+  });
+
+  async function run(actions: unknown[], automationMode: string, direction = "inbound") {
+    const inserted: unknown[] = [];
+    const updated: unknown[] = [];
+    mocks.proposeReply.mockReset();
+    mocks.select.mockReset();
+    mocks.select.mockImplementationOnce(() => queryWithRows([{ id: "workspace-1" }]));
+    mocks.select.mockImplementationOnce(() =>
+      queryWithRows([{ id: "22222222-2222-2222-2222-222222222222", conditions: {}, actions }]),
+    );
+    mocks.select.mockImplementation(() => queryWithRows([{ id: "row-1", automationMode }]));
+    mocks.insert.mockImplementation(() => ({
+      ...queryWithRows([]),
+      values: (value: unknown) => {
+        inserted.push(value);
+        return queryWithRows([]);
+      },
+    }));
+    mocks.update.mockImplementation(() => ({
+      set: (value: unknown) => {
+        updated.push(value);
+        return queryWithRows([]);
+      },
+    }));
+    await evaluateRules(ingestEvent(direction));
+    return { inserted, updated };
+  }
+
+  it("aplica etiqueta, asignación y prioridad a la conversación del payload", async () => {
+    const assignee = "55555555-5555-5555-5555-555555555555";
+    const { inserted, updated } = await run(
+      [
+        { type: "add_label", value: "vip" },
+        { type: "assign", value: assignee },
+        { type: "set_priority", value: "urgent" },
+      ],
+      "automatic",
+    );
+    expect(inserted).toContainEqual({ conversationId, labelId: "row-1" });
+    expect(updated).toContainEqual(expect.objectContaining({ assigneeAgentId: assignee }));
+    expect(updated).toContainEqual(expect.objectContaining({ priority: "urgent" }));
+    // El registro de la ejecución apunta a la conversación, no al mensaje.
+    expect(inserted).toContainEqual(expect.objectContaining({ conversationId, status: "success" }));
+  });
+
+  it("reply_with_ai propone solo en modo automático y para mensajes entrantes", async () => {
+    await run([{ type: "reply_with_ai" }], "automatic");
+    expect(mocks.proposeReply).toHaveBeenCalledWith(conversationId);
+    await run([{ type: "reply_with_ai" }], "human");
+    expect(mocks.proposeReply).not.toHaveBeenCalled();
+    await run([{ type: "reply_with_ai" }], "automatic", "outbound");
+    expect(mocks.proposeReply).not.toHaveBeenCalled();
+  });
+});

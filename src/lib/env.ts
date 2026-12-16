@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+/** Modelo por defecto: gratuito en OpenRouter. La cadena de respaldo vive en openrouter-free.ts. */
+const DEFAULT_OPENROUTER_MODEL = "google/gemma-4-31b-it:free";
+
 /** Configuración central. Los secretos nunca se exponen al cliente. */
 const EnvSchema = z.object({
   DATABASE_URL: z.string().default("postgres://nexo:nexo@localhost:5432/nexo"),
@@ -14,8 +17,12 @@ const EnvSchema = z.object({
   N8N_WEBHOOK_TOKEN: z.string().default(""),
 
   OPENROUTER_API_KEY: z.string().default(""),
-  OPENROUTER_MODEL: z.string().default("meta/muse-ember-1.1:free"),
-  EMBEDDING_MODEL: z.string().default("openai/text-embedding-3-small"),
+  // Solo modelos gratuitos: un valor sin ":free" se descarta y nunca llega a la API.
+  OPENROUTER_MODEL: z
+    .string()
+    .default(DEFAULT_OPENROUTER_MODEL)
+    .transform((value) => (value.trim().endsWith(":free") ? value.trim() : DEFAULT_OPENROUTER_MODEL)),
+  // Sin uso: ya no se piden embeddings (eran de pago). La clave sigue porque src/lib/secrets.ts la lista.
   AI_ENABLED: z.string().default("true"),
   AI_MAX_TOKENS: z.coerce.number().default(600),
   AI_PROPOSAL_TTL_MINUTES: z.coerce.number().default(30),
@@ -80,7 +87,11 @@ const INSECURE_DEFAULTS = [
 
 export function insecureProductionSecrets(): string[] {
   if (!isProd) return [];
-  return INSECURE_DEFAULTS.filter(([key, placeholder]) => process.env[key] === placeholder).map(([key]) => key);
+  // Se revisa el valor ya parseado: una variable sin definir toma el default público.
+  return INSECURE_DEFAULTS.filter(([key, publicDefault]) => {
+    const value = env[key].trim();
+    return value === "" || value === publicDefault || value.startsWith("REEMPLAZAR");
+  }).map(([key]) => key);
 }
 
 /**

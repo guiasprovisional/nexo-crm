@@ -136,6 +136,37 @@ Datos: semilla ficticia `scripts/seed-demo.mjs` (contactos "(demo)", `@example.c
 
 La inteligencia es local (reglas transparentes, sin IA externa ni costo).
 
+## Actualización 2026-12-09 — despliegue real (GitHub → Vercel + Supabase)
+
+Entorno: `guiasprovisional/nexo-crm` `main` @ `188e552`, Vercel team `aster-node`, Supabase proyecto `nexo-crm`.
+
+| Prueba | Resultado |
+|---|---|
+| Esquema aplicado en Supabase | ✅ 27 tablas + RLS activado (`ESQUEMA_APLICADO tablas=27`) |
+| Deploy de producción | ✅ 53 s, dominio `https://nexo-crm-sigma-bay.vercel.app` |
+| `GET /api/health` por HTTPS | ✅ `{"status":"ok","service":"nexo"}` |
+| `POST /api/auth/bootstrap` con `Bearer CRON_SECRET` | ✅ `{"bootstrapped":true}` |
+| Login real en `/login` (formulario) | ✅ 200, cookie `nexo_token`, redirige a `/inbox` |
+| API con sesión desde el navegador | ✅ `/api/stats`, `/api/conversations`, `/api/analytics` 200 |
+| API sin sesión | ✅ 401 |
+| Rutas `/dashboard`, `/inbox`, `/kanban`, `/contactos`, `/pipeline`, `/equipos`, `/etiquetas`, `/automatizaciones`, `/integraciones`, `/canales`, `/ajustes` | ✅ 200 con su sección correcta y estados vacíos |
+| Mensaje entrante real por el widget web | ✅ 202, contacto y conversación creados |
+| Respuesta humana desde la bandeja | ✅ aparece en el hilo y actualiza `lastMessage` |
+| Nota interna desde la bandeja | ✅ guardada en `note`, no se envía al cliente |
+| Modo humano + n8n | ✅ 409 `HUMAN_MODE` |
+| Propuesta de n8n en modo automático | ✅ 201 aprobación pendiente; reenvío ✅ 200 `duplicate` |
+| Aprobar propuesta | ✅ 200; segunda aprobación ✅ 409 `ALREADY_DECIDED` |
+| `/api/cron/tick` con `Bearer CRON_SECRET` | ✅ 200, `sent: 2`, `failed: 0` |
+| Responsive 390 px | ✅ sin scroll horizontal, menú colapsado |
+
+### Hallazgos abiertos (código de `main`, no del despliegue)
+
+1. **`/api/analytics` y `/api/integrations` devuelven 500 bajo ráfagas.** Con 4–5 pestañas abiertas (cada una consulta `/api/stats` y `/api/health` cada 15 s) se saturan las conexiones al pooler (60 en plan Nano, 10 por instancia de función). Al cerrar pestañas vuelve a 200. Mitigación propuesta: `postgres(url, { prepare: false, max: 3 })` y `DATABASE_URL` al pooler de transacción (6543). Reproducido 20/20 fallos con carga y 0/20 en reposo.
+2. **Las respuestas aprobadas (IA/n8n) se envían pero no aparecen en el hilo.** `dispatcher.sendDueMessages` marca `sent` y no inserta fila en `message`; `getConversationMessages` solo lee `message`. Propuesta: tras `markOutbound(sent)`, insertar con `externalMessageId = 'outbound:<id>'` (idempotente) y actualizar `lastMessage`.
+3. **`handleError` registra solo `error.message`**; Drizzle envuelve el error real en `.cause`, así que los logs de Vercel no muestran la causa de Postgres.
+
+Estos tres puntos viven en el repositorio de GitHub, al que la cuenta con sesión en el navegador solo tiene lectura: no se pudieron corregir ni redesplegar desde aquí.
+
 ## Actualización 2026-12-08 — Kanban de conversaciones (`/kanban`)
 
 | Prueba | Resultado |
@@ -146,3 +177,20 @@ La inteligencia es local (reglas transparentes, sin IA externa ni costo).
 | Arrastrar y soltar (eventos de arrastre reales) guarda la etapa del contacto | ✅ Diego Castro → `qualified`, verificado por API |
 | Mover con el selector accesible guarda la etapa | ✅ Marco Díaz → `opportunity`, verificado por API |
 | Vista por estado (Abiertas, Pendientes, Resueltas) | ✅ visto en navegador |
+
+## Actualización 2026-12-15 — CRM 3.0
+
+| Prueba | Resultado |
+|---|---|
+| `tsc --noEmit` y `next build` | ✅ |
+| `vitest run` | ✅ 176/176 (13 archivos) |
+| Local con Postgres real: clasificación y etiquetas con modelo gratuito | ✅ origen `ia` |
+| Petición de persona: modo humano y prioridad alta | ✅ |
+| Mensaje repetido no se duplica | ✅ |
+| Sugerencia de IA usando la base de conocimiento | ✅ |
+| Respuesta humana se envía al momento | ✅ |
+| Clave de API: leer, anotar, responder; no puede crear claves; clave falsa 401 | ✅ |
+
+Los tres hallazgos abiertos de arriba quedan corregidos en esta versión.
+
+Sin verificar: aprobación desde Telegram real, n8n y Muse reales, respuestas al widget web entre instancias de Vercel.

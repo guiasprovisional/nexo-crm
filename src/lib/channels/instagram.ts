@@ -41,6 +41,9 @@ export const instagramInbound: InboundAdapter = {
         const senderId = text(field(sender, "id"));
         if (!senderId) continue;
         const content = asRecord(field(event, "message"));
+        const mid = text(field(content, "mid"));
+        // Ecos de nuestros envíos y avisos de lectura/entrega (sin `mid`) no son mensajes del cliente.
+        if (!mid || field(content, "is_echo")) continue;
         const timestampMs = Number(text(field(event, "timestamp")));
         const occurredAt =
           Number.isFinite(timestampMs) && timestampMs > 0
@@ -52,7 +55,7 @@ export const instagramInbound: InboundAdapter = {
 
         messages.push(
           CanonicalMessageSchema.parse({
-            externalId: `instagram:${text(field(content, "mid")) || randomUUID()}`,
+            externalId: `instagram:${mid}`,
             channel: "instagram",
             direction: "inbound",
             contact: { externalId: senderId },

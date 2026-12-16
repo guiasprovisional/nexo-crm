@@ -1,0 +1,232 @@
+{
+  "name": "Nexo CRM - propuesta supervisada (n8n)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Antes de publicar\n1. Cambia https://TU-CRM.example.com en los dos nodos HTTP.\n2. Credencial Bearer Auth: el valor de N8N_WEBHOOK_TOKEN (sin la palabra Bearer).\n3. Credencial Crypto, campo Hmac Secret: el valor de OUTBOUND_WEBHOOK_SECRET.\n4. Copia la Production URL del Webhook en OUTBOUND_WEBHOOK_URL.\n\nNada se envía al cliente sin aprobación en la bandeja del CRM.\nGuía: docs/integraciones/n8n.md",
+        "height": 260,
+        "width": 420
+      },
+      "id": "7c1f0a10-0000-4000-8000-000000000000",
+      "name": "Instrucciones",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [160, -40]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nexo-crm-evento",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "7c1f0a10-1111-4000-8000-000000000001",
+      "name": "Webhook del CRM",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "nexo-crm-evento"
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "binaryData": true,
+        "binaryPropertyName": "data",
+        "type": "SHA256",
+        "dataPropertyName": "firmaCalculada",
+        "encoding": "hex"
+      },
+      "id": "7c1f0a10-2222-4000-8000-000000000002",
+      "name": "Calcular firma HMAC",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "crypto": {
+          "id": "REEMPLAZAR_ID_CREDENCIAL_HMAC",
+          "name": "Nexo CRM - firma HMAC (placeholder)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "firma-valida",
+              "leftValue": "={{ $json.headers['x-nexo-signature'] ?? '' }}",
+              "rightValue": "={{ 'sha256=' + $json.firmaCalculada }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "tipo-de-evento",
+              "leftValue": "={{ $json.body.event ?? '' }}",
+              "rightValue": "message.created",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "modo-en-el-evento",
+              "leftValue": "={{ $json.body.automation_mode ?? '' }}",
+              "rightValue": "automatic",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7c1f0a10-3333-4000-8000-000000000003",
+      "name": "Firma válida y modo automático",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://TU-CRM.example.com/api/automations/conversations/{{ $json.body.conversation_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {}
+      },
+      "id": "7c1f0a10-4444-4000-8000-000000000004",
+      "name": "Consultar estado en el CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "REEMPLAZAR_ID_CREDENCIAL_BEARER",
+          "name": "Nexo CRM - token de n8n (placeholder)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "modo-actual",
+              "leftValue": "={{ $json.data?.automationMode ?? '' }}",
+              "rightValue": "automatic",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7c1f0a10-5555-4000-8000-000000000005",
+      "name": "Sigue en modo automático",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "conversation-id",
+              "name": "conversationId",
+              "value": "={{ $('Webhook del CRM').item.json.body.conversation_id }}",
+              "type": "string"
+            },
+            {
+              "id": "texto-propuesto",
+              "name": "text",
+              "value": "Hola, recibimos tu mensaje. En breve te atendemos.",
+              "type": "string"
+            },
+            {
+              "id": "dedupe-key",
+              "name": "dedupeKey",
+              "value": "=n8n-{{ $('Webhook del CRM').item.json.body.message_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7c1f0a10-6666-4000-8000-000000000006",
+      "name": "Preparar propuesta",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://TU-CRM.example.com/api/automations/reply",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "7c1f0a10-7777-4000-8000-000000000007",
+      "name": "Crear propuesta pendiente",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 300],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "REEMPLAZAR_ID_CREDENCIAL_BEARER",
+          "name": "Nexo CRM - token de n8n (placeholder)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook del CRM": {
+      "main": [[{ "node": "Calcular firma HMAC", "type": "main", "index": 0 }]]
+    },
+    "Calcular firma HMAC": {
+      "main": [[{ "node": "Firma válida y modo automático", "type": "main", "index": 0 }]]
+    },
+    "Firma válida y modo automático": {
+      "main": [[{ "node": "Consultar estado en el CRM", "type": "main", "index": 0 }], []]
+    },
+    "Consultar estado en el CRM": {
+      "main": [[{ "node": "Sigue en modo automático", "type": "main", "index": 0 }]]
+    },
+    "Sigue en modo automático": {
+      "main": [[{ "node": "Preparar propuesta", "type": "main", "index": 0 }], []]
+    },
+    "Preparar propuesta": {
+      "main": [[{ "node": "Crear propuesta pendiente", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": []
+}

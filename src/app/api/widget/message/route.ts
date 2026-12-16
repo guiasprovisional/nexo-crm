@@ -1,5 +1,6 @@
 import { CanonicalMessageSchema, CHANNEL_META } from "@/lib/contracts";
-import { getChannelConfig, ingestCanonicalMessage } from "@/lib/repository";
+import { getChannelConfig, ingestCanonicalMessage, resolveWebContactExternalId } from "@/lib/repository";
+import { dispatchNow } from "@/lib/dispatcher";
 import { ok, bad, handleError, rateLimit } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
@@ -18,17 +19,25 @@ export async function POST(req: Request) {
       .map((s) => s.trim())
       .filter(Boolean);
     const origin = req.headers.get("origin");
-    if (allowed.length > 0 && origin && !allowed.includes(origin)) {
+    if (allowed.length > 0 && (!origin || !allowed.includes(origin))) {
       return bad("ORIGIN_NOT_ALLOWED", "Este dominio no está autorizado para el chat.", 403);
     }
 
+    const visitorId = String(input.visitorId ?? "").trim();
+    const clientMessageId = String(input.clientMessageId ?? "").trim();
+    if (clientMessageId.length > 128) {
+      return bad("INVALID_MESSAGE_ID", "El identificador del mensaje es demasiado largo.", 400);
+    }
+
     const parsed = CanonicalMessageSchema.parse({
-      externalId: `web:${crypto.randomUUID()}`,
+      // Con id de visitante y de mensaje, un reintento produce la misma clave y no se duplica.
+      externalId:
+        visitorId && clientMessageId ? `web:${visitorId}:${clientMessageId}` : `web:${crypto.randomUUID()}`,
       channel: "web",
       channelId: channel?.id,
       direction: "inbound",
       contact: {
-        externalId: String(input.visitorId ?? crypto.randomUUID()),
+        externalId: await resolveWebContactExternalId(visitorId || crypto.randomUUID()),
         displayName: input.name ? String(input.name) : undefined,
         email: input.email ? String(input.email) : undefined,
       },
@@ -37,6 +46,7 @@ export async function POST(req: Request) {
     });
 
     const result = await ingestCanonicalMessage(parsed);
+    await dispatchNow();
     return ok({ ...result, widgetTitle: String(channel?.config.widgetTitle ?? CHANNEL_META.web.fields[1]?.placeholder ?? "Nexo") }, 202);
   } catch (error) {
     return handleError(error);

@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
-import { contacts, conversations, workspaces } from "@/db/schema";
+import { channels, contacts, conversations, workspaces } from "@/db/schema";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { hashToken, safeEqual } from "@/lib/crypto";
@@ -196,15 +196,24 @@ export async function resolveRouting(
         email: contacts.email,
         phone: contacts.phone,
         externalId: contacts.externalId,
+        conversationExternalId: conversations.externalId,
+        channelType: channels.type,
       })
       .from(conversations)
       .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+      .innerJoin(channels, eq(conversations.channelId, channels.id))
       .where(eq(conversations.id, conversationId))
       .limit(1);
     if (!row) return { channelId: "", recipient: "" };
     return {
       channelId: row.channelId,
-      recipient: row.email ?? row.phone ?? row.externalId,
+      // El correo solo es destino en el canal de correo.
+      recipient:
+        (row.channelType === "email" ? row.email : null) ||
+        row.conversationExternalId ||
+        row.externalId ||
+        row.phone ||
+        "",
     };
   } catch {
     return { channelId: "", recipient: "" };

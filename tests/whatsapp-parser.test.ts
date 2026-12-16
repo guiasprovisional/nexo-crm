@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/db", () => ({ db: {}, sql: () => ({}) }));
 
+import { instagramInbound } from "@/lib/channels/instagram";
 import { whatsappInbound } from "@/lib/channels/whatsapp";
 
 /** Payload con la forma real de WhatsApp Cloud API (entry -> changes -> value). */
@@ -63,5 +64,30 @@ describe("parser de webhook de WhatsApp", () => {
       },
       occurredAt: "2023-11-14T22:13:20.000Z",
     });
+  });
+});
+
+describe("parser de webhook de Instagram", () => {
+  it("omite ecos y avisos de lectura o entrega", async () => {
+    const event = (extra: object) => ({ sender: { id: "111" }, recipient: { id: "222" }, ...extra });
+    const request = new Request("https://nexo.local/api/webhooks/instagram", {
+      method: "POST",
+      body: JSON.stringify({
+        entry: [
+          {
+            messaging: [
+              event({ message: { mid: "eco", text: "respuesta nuestra", is_echo: true } }),
+              event({ read: { mid: "leido" } }),
+              event({ delivery: { watermark: 1 } }),
+              event({ message: { mid: "real", text: "hola" } }),
+            ],
+          },
+        ],
+      }),
+    });
+
+    const messages = await instagramInbound.parse(request, {});
+
+    expect(messages.map((message) => message.externalId)).toEqual(["instagram:real"]);
   });
 });

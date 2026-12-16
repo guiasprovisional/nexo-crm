@@ -5,6 +5,8 @@ import { recordAudit } from "@/lib/repository";
 import { bad, body, handleError, ok, rateLimit, requireSession } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
+// La cadena de modelos gratuitos puede tardar hasta ~50 s.
+export const maxDuration = 60;
 
 const SuggestSchema = z.object({
   conversationId: z.string().uuid(),

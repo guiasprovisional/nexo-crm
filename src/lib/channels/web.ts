@@ -45,8 +45,9 @@ export const webInbound: InboundAdapter = {
 
 export const webOutbound: OutboundAdapter = {
   /**
-   * El widget recibe las respuestas por SSE/REST; no hay proveedor al que
-   * llamar. Devolvemos un id estable para que el dispatcher marque el envío.
+   * No hay proveedor al que llamar: la entrega real la hace el dispatcher
+   * (hilo + evento SSE `message.created` con el visitorId). Solo devolvemos
+   * un id para que marque el envío.
    */
   async send(_config, _recipient, _body) {
     return { externalId: `web:${crypto.randomUUID()}` };

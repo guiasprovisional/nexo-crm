@@ -39,7 +39,8 @@ import {
 } from "@/db/schema";
 import { decryptConfig, encryptConfig, isMaskedSecret } from "@/lib/crypto";
 import { db } from "@/lib/db";
-import { CRM_INTENTS, classifyMessage, type CrmIntent } from "@/lib/insights";
+import { classifyByRules, classifyText, type Classification } from "@/lib/ai-classify";
+import { CRM_INTENTS, type CrmIntent } from "@/lib/insights";
 import { publishEvent } from "@/lib/events";
 import { enqueueAutomationEvent, getAutomationMode } from "@/lib/crm";
 
@@ -248,26 +249,72 @@ export async function getConversationMessages(id: string): Promise<MessageView[]
   });
 }
 
-async function replaceConversationLabels(conversationId: string, names: string[]): Promise<void> {
-  const workspaceId = await getWorkspaceId();
-  await db.delete(conversationLabels).where(eq(conversationLabels.conversationId, conversationId));
-  const uniqueNames = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
-  for (const name of uniqueNames) {
-    const [existing] = await db
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Ids de las etiquetas, creando las que falten sin chocar con otra petición simultánea. */
+async function ensureLabelIds(tx: Transaction, workspaceId: string, names: string[]): Promise<string[]> {
+  const ids: string[] = [];
+  // Orden estable: evita interbloqueos entre transacciones que crean las mismas etiquetas.
+  for (const name of [...names].sort()) {
+    const [created] = await tx
+      .insert(labels)
+      .values({ workspaceId, name })
+      .onConflictDoNothing()
+      .returning({ id: labels.id });
+    if (created) {
+      ids.push(created.id);
+      continue;
+    }
+    const [existing] = await tx
       .select({ id: labels.id })
       .from(labels)
       .where(and(eq(labels.workspaceId, workspaceId), eq(labels.name, name)))
       .limit(1);
-    let labelId = existing?.id;
-    if (!labelId) {
-      const [created] = await db.insert(labels).values({ workspaceId, name }).returning({ id: labels.id });
-      labelId = created.id;
-    }
-    await db
-      .insert(conversationLabels)
-      .values({ conversationId, labelId })
-      .onConflictDoNothing();
+    if (!existing) throw new Error("No se pudo guardar la etiqueta");
+    ids.push(existing.id);
   }
+  return ids;
+}
+
+/** Reemplazo pedido por un agente: si algo falla, la transacción conserva las etiquetas anteriores. */
+async function replaceConversationLabels(conversationId: string, names: string[]): Promise<void> {
+  const workspaceId = await getWorkspaceId();
+  const uniqueNames = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  await db.transaction(async (tx) => {
+    const labelIds = await ensureLabelIds(tx, workspaceId, uniqueNames);
+    await tx.delete(conversationLabels).where(eq(conversationLabels.conversationId, conversationId));
+    if (labelIds.length === 0) return;
+    await tx
+      .insert(conversationLabels)
+      .values(labelIds.map((labelId) => ({ conversationId, labelId })))
+      .onConflictDoNothing();
+  });
+}
+
+/** Etiquetado automático: solo sustituye la categoría `intencion:*` anterior; no toca las demás. */
+async function setIntentLabels(conversationId: string, intent: CrmIntent, followUp: boolean): Promise<void> {
+  const workspaceId = await getWorkspaceId();
+  const names = [`intencion:${intent}`, ...(followUp ? ["atencion-humana"] : [])];
+  const staleNames = CRM_INTENTS.filter((other) => other !== intent).map((other) => `intencion:${other}`);
+  await db.transaction(async (tx) => {
+    const labelIds = await ensureLabelIds(tx, workspaceId, names);
+    const stale = await tx
+      .select({ id: labels.id })
+      .from(labels)
+      .where(and(eq(labels.workspaceId, workspaceId), inArray(labels.name, staleNames)));
+    if (stale.length > 0) {
+      await tx.delete(conversationLabels).where(
+        and(
+          eq(conversationLabels.conversationId, conversationId),
+          inArray(conversationLabels.labelId, stale.map((row) => row.id)),
+        ),
+      );
+    }
+    await tx
+      .insert(conversationLabels)
+      .values(labelIds.map((labelId) => ({ conversationId, labelId })))
+      .onConflictDoNothing();
+  });
 }
 
 export async function updateConversation(
@@ -487,10 +534,12 @@ export async function createApproval(input: {
       .limit(1);
     // Telegram necesita el chat_id, no el user_id del contacto.
     recipient =
-      (contact?.channelType === "telegram" ? contact.conversationExternalId : null) ??
-      contact?.email ??
-      contact?.phone ??
-      contact?.externalId ??
+      // El correo solo es destino en el canal de correo: en WhatsApp, Instagram o
+      // web un contacto con email recibiría la respuesta en la dirección equivocada.
+      (contact?.channelType === "email" ? contact.email : null) ||
+      contact?.conversationExternalId ||
+      contact?.externalId ||
+      contact?.phone ||
       "";
   }
 
@@ -601,7 +650,8 @@ export async function getChannelConfig(type: string): Promise<{ id: string; conf
 function externalIdFromConfig(config: Record<string, unknown>): string {
   for (const key of ["botToken", "phoneNumberId", "businessAccountId", "appId", "imapUser"]) {
     const value = config[key];
-    if (typeof value === "string" && value) return value.slice(0, 120);
+    // Del token del bot solo se guarda su id público (antes de ":"), nunca el secreto.
+    if (typeof value === "string" && value) return (key === "botToken" ? value.split(":")[0]! : value).slice(0, 120);
   }
   return "";
 }
@@ -640,7 +690,7 @@ export async function upsertChannel(type: string, config: Record<string, unknown
     .update(channels)
     .set({
       encryptedConfig: encryptConfig(merged),
-      externalIdentifier: existing.externalIdentifier || externalIdFromConfig(merged),
+      externalIdentifier: externalIdFromConfig(merged) || existing.externalIdentifier,
       updatedAt: new Date(),
     })
     .where(eq(channels.id, existing.id));
@@ -747,6 +797,127 @@ export async function getStats(): Promise<StatsView> {
 }
 
 // ---------------------------------------------------------------------------
+// Clasificación (reglas + IA gratuita)
+// ---------------------------------------------------------------------------
+
+const BATCH_SIZE = 20;
+// Con 8 s como máximo por mensaje, el lote termina antes de los 60 s de la ruta.
+const BATCH_BUDGET_MS = 45_000;
+
+function logClassificationError(step: string, conversationId: string, error: unknown): void {
+  // Sin el error completo: Drizzle incluye la consulta y sus parámetros (datos de clientes).
+  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  console.error(`[clasificación] ${step}`, conversationId, typeof code === "string" ? code : "");
+}
+
+/** Solo escala a humano: la clasificación nunca devuelve una conversación a modo automático. */
+async function pauseBot(conversationId: string): Promise<void> {
+  try {
+    await db
+      .update(conversations)
+      .set({
+        automationMode: "human",
+        // Subir a high solo desde low/normal: nunca bajar urgent/high.
+        priority: sql<string>`case when ${conversations.priority} in ('low', 'normal') then 'high' else ${conversations.priority} end`,
+        updatedAt: new Date(),
+      })
+      .where(eq(conversations.id, conversationId));
+  } catch (error) {
+    // No se rechaza el mensaje (Telegram no lo reenviaría), pero queda constancia.
+    logClassificationError("No se pudo pausar el bot", conversationId, error);
+  }
+}
+
+/** Etiquetas y procedencia. Si las etiquetas fallan no se marca, y el lote lo reintenta. */
+async function saveClassification(
+  conversationId: string,
+  messageId: string,
+  metadata: Record<string, unknown>,
+  result: Classification,
+  followUp: boolean,
+): Promise<boolean> {
+  try {
+    await setIntentLabels(conversationId, result.intent, followUp);
+    await db
+      .update(messages)
+      .set({ metadata: { ...metadata, classification: result } })
+      .where(eq(messages.id, messageId));
+    return true;
+  } catch (error) {
+    logClassificationError("No se pudo guardar", conversationId, error);
+    return false;
+  }
+}
+
+/** Conversaciones con clasificación de IA frente a las clasificadas solo por reglas. */
+export async function getClassificationCounts(): Promise<{ ai: number; rules: number }> {
+  const workspaceId = await getWorkspaceId();
+  const rows = await db
+    .select({ ai: sql<boolean>`bool_or(${messages.metadata}->'classification'->>'source' = 'ia')` })
+    .from(messages)
+    .where(and(eq(messages.workspaceId, workspaceId), sql`${messages.metadata}->'classification' is not null`))
+    .groupBy(messages.conversationId);
+  const ai = rows.filter((row) => row.ai === true).length;
+  return { ai, rules: rows.length - ai };
+}
+
+/** Clasifica un lote pequeño de conversaciones que aún no tienen clasificación de IA. */
+export async function classifyPendingConversations(): Promise<{ processed: number; ai: number; rules: number }> {
+  const workspaceId = await getWorkspaceId();
+  const hasText = sql`btrim(coalesce(${messages.bodyText}, '')) <> ''`;
+  const pending = await db
+    .select({ id: conversations.id, status: conversations.status })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.workspaceId, workspaceId),
+        sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id} and ${messages.direction} = 'inbound' and ${hasText})`,
+        sql`not exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id} and ${messages.metadata}->'classification'->>'source' = 'ia')`,
+      ),
+    )
+    .orderBy(desc(conversations.lastMessageAt))
+    .limit(BATCH_SIZE);
+
+  const totals = { processed: 0, ai: 0, rules: 0 };
+  const deadline = Date.now() + BATCH_BUDGET_MS;
+  let failures = 0;
+  for (const conversation of pending) {
+    if (Date.now() > deadline) break;
+    const [inbound] = await db
+      .select({ id: messages.id, text: messages.bodyText, metadata: messages.metadata })
+      .from(messages)
+      .where(and(eq(messages.conversationId, conversation.id), eq(messages.direction, "inbound"), hasText))
+      .orderBy(desc(messages.createdAt))
+      .limit(1);
+    if (!inbound) continue;
+
+    // Cuota agotada o servicio caído: tras dos fallos seguidos se sigue solo con reglas.
+    const text = inbound.text ?? "";
+    const result = failures < 2 ? await classifyText(text) : classifyByRules(text);
+    failures = result.source === "ia" ? 0 : failures + 1;
+
+    const open = conversation.status !== "resolved";
+    if (result.needsHuman && open) {
+      const [last] = await db
+        .select({ id: messages.id })
+        .from(messages)
+        .where(eq(messages.conversationId, conversation.id))
+        .orderBy(desc(messages.createdAt))
+        .limit(1);
+      // Solo se pausa si sigue sin respuesta: no se deshace lo que un agente ya atendió.
+      if (last?.id === inbound.id) await pauseBot(conversation.id);
+    }
+    const followUp = open && (result.needsHuman || result.segment === "pendiente_seguimiento");
+    if (!(await saveClassification(conversation.id, inbound.id, parseRecord(inbound.metadata), result, followUp))) {
+      continue;
+    }
+    totals.processed += 1;
+    totals[result.source === "ia" ? "ai" : "rules"] += 1;
+  }
+  return totals;
+}
+
+// ---------------------------------------------------------------------------
 // Ingesta de mensajes canónicos
 // ---------------------------------------------------------------------------
 
@@ -775,6 +946,23 @@ async function resolveChannelForIngest(message: CanonicalMessage, workspaceId: s
     .limit(1);
   if (!fallback) throw new Error("No se pudo resolver el canal del mensaje");
   return fallback;
+}
+
+/**
+ * `externalId` de un visitante del widget. Va en el espacio `web:` para que un id anónimo
+ * nunca alcance contactos de Telegram, WhatsApp u otro canal. Los contactos anteriores sin
+ * prefijo se conservan solo si todas sus conversaciones son web.
+ */
+export async function resolveWebContactExternalId(visitorId: string): Promise<string> {
+  const workspaceId = await getWorkspaceId();
+  const rows = await db
+    .select({ channelType: channels.type })
+    .from(contacts)
+    .innerJoin(conversations, eq(conversations.contactId, contacts.id))
+    .innerJoin(channels, eq(conversations.channelId, channels.id))
+    .where(and(eq(contacts.workspaceId, workspaceId), eq(contacts.externalId, visitorId)));
+  const isLegacyWeb = rows.length > 0 && rows.every((row) => row.channelType === "web");
+  return isLegacyWeb ? visitorId : `web:${visitorId}`;
 }
 
 async function resolveContactForIngest(message: CanonicalMessage, workspaceId: string, at: Date): Promise<Contact> {
@@ -885,18 +1073,19 @@ export async function ingestCanonicalMessage(
   const workspaceId = await getWorkspaceId();
   const occurredAt = message.occurredAt ? new Date(message.occurredAt) : new Date();
 
-  const channel = await resolveChannelForIngest(message, workspaceId);
-  const contact = await resolveContactForIngest(message, workspaceId, occurredAt);
-  const conversation = await resolveConversationForIngest(message, workspaceId, contact.id, channel.id, occurredAt);
-
+  // Antes de resolver contacto y conversación: un reintento no debe crear filas nuevas.
   const [duplicate] = await db
-    .select({ id: messages.id })
+    .select({ id: messages.id, conversationId: messages.conversationId })
     .from(messages)
     .where(eq(messages.externalMessageId, message.externalId))
     .limit(1);
   if (duplicate) {
-    return { conversationId: conversation.id, messageId: duplicate.id, created: false };
+    return { conversationId: duplicate.conversationId, messageId: duplicate.id, created: false };
   }
+
+  const channel = await resolveChannelForIngest(message, workspaceId);
+  const contact = await resolveContactForIngest(message, workspaceId, occurredAt);
+  const conversation = await resolveConversationForIngest(message, workspaceId, contact.id, channel.id, occurredAt);
 
   const senderType = message.direction === "outbound" ? "agent" : "contact";
   const [inserted] = await db
@@ -928,6 +1117,10 @@ export async function ingestCanonicalMessage(
     return { conversationId: conversation.id, messageId: found.id, created: false };
   }
 
+  // CRM 3.0: si las reglas detectan que pide una persona, pausar el bot es lo primero.
+  const rules = message.direction === "inbound" ? classifyByRules(message.text) : null;
+  if (rules?.needsHuman) await pauseBot(conversation.id);
+
   await db
     .update(conversations)
     .set({ lastMessageAt: occurredAt, lastMessage: message.text, updatedAt: new Date() })
@@ -958,41 +1151,33 @@ export async function ingestCanonicalMessage(
     unread: message.direction === "inbound",
   });
 
-  // CRM 3.0: clasificación local al ingerir (solo inbound, best-effort como
-  // los bloques vecinos: nunca rechaza el mensaje si falla). Va antes de n8n
-  // para que el evento viaje ya con automation_mode="human" si pidió humano.
-  if (message.direction === "inbound") {
-    try {
-      const { intent } = classifyMessage(message.text);
-      const intentLabel = `intencion:${intent}`;
-      const currentLabels = (await labelsForConversationIds([conversation.id])).get(conversation.id) ?? [];
-      const kept = currentLabels.filter((name) => !name.startsWith("intencion:"));
-      const nextLabels = [...kept, intentLabel];
-      if (intent === "humano" && !nextLabels.includes("atencion-humana")) nextLabels.push("atencion-humana");
-      await replaceConversationLabels(conversation.id, nextLabels);
-
-      if (intent === "humano") {
-        const [current] = await db
-          .select({ priority: conversations.priority, automationMode: conversations.automationMode })
-          .from(conversations)
-          .where(eq(conversations.id, conversation.id))
-          .limit(1);
-        const set: Partial<typeof conversations.$inferInsert> = { automationMode: "human", updatedAt: new Date() };
-        // Subir a high solo desde low/normal: nunca bajar urgent/high.
-        if (current && (current.priority === "low" || current.priority === "normal")) set.priority = "high";
-        await db.update(conversations).set(set).where(eq(conversations.id, conversation.id));
-        await recordAudit("sistema", "conversation.human_requested", conversation.id, { intent });
+  // IA gratuita (máx. 8 s; si falla quedan las reglas). Va antes de n8n y de las
+  // reglas para que ninguna respuesta automática se proponga antes de escalar.
+  let needsHuman = false;
+  if (rules) {
+    const result = await classifyText(message.text);
+    needsHuman = result.needsHuman;
+    if (needsHuman && !rules.needsHuman) await pauseBot(conversation.id);
+    const followUp = needsHuman || result.segment === "pendiente_seguimiento";
+    await saveClassification(conversation.id, inserted.id, message.metadata, result, followUp);
+    if (needsHuman) {
+      try {
+        await recordAudit("sistema", "conversation.human_requested", conversation.id, {
+          intent: result.intent,
+          source: result.source,
+        });
+      } catch (error) {
+        logClassificationError("No se pudo auditar", conversation.id, error);
       }
-    } catch {
-      // La clasificación es best-effort: el mensaje ya quedó guardado.
     }
+    publishEvent(SSE_EVENTS.CONVERSATION_UPDATED, { id: conversation.id });
   }
 
   // n8n recibe cada mensaje entrante. En modo humano el evento viaja con el
   // flag en true para que el workflow no proponga respuestas automáticas.
   if (message.direction === "inbound") {
     try {
-      const mode = (await getAutomationMode(conversation.id)) ?? "automatic";
+      const mode = needsHuman ? "human" : ((await getAutomationMode(conversation.id)) ?? "automatic");
       await enqueueAutomationEvent({
         type: "message.created",
         aggregateType: "message",

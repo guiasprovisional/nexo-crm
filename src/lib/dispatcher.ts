@@ -1,12 +1,14 @@
 import { createHmac } from "node:crypto";
-import { and, asc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { SSE_EVENTS } from "@/lib/contracts";
 import {
   approvals,
   auditLogs,
   channels,
+  contacts,
   conversations,
   events,
+  messages,
   outboundMessages,
   webhookDeliveries,
 } from "@/db/schema";
@@ -95,6 +97,111 @@ async function takeLease(id: string): Promise<boolean> {
   return Boolean(leased);
 }
 
+const HUMAN_MODE_REASON =
+  "Conversación en modo humano: no se envían respuestas automáticas.";
+
+// Consulta propia: importar crm.ts aquí ejecutaría consultas al cargar el módulo.
+async function isHumanMode(conversationId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ mode: conversations.automationMode })
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  return row?.mode === "human";
+}
+
+/**
+ * Deja en el hilo la respuesta automática que sale (la humana ya la guardó su
+ * ruta) y, en web, la emite al widget, que escucha `message.created` filtrado
+ * por visitorId. La clave `outbound:<id>` impide duplicarla en un reintento.
+ */
+async function deliverToThread(message: Row, channelType: string): Promise<void> {
+  const id = text(field(message, "id"));
+  const conversationId = text(field(message, "conversationId"));
+  const body = text(field(message, "body"));
+  const human = text(field(message, "authorType")) === "human";
+
+  if (!human) {
+    const now = new Date();
+    const [created] = await db
+      .insert(messages)
+      .values({
+        workspaceId: text(field(message, "workspaceId")) || (await getWorkspaceId()),
+        conversationId,
+        direction: "outbound",
+        senderType: "bot",
+        senderName: "Nexo AI",
+        bodyText: body,
+        externalMessageId: `outbound:${id}`,
+        occurredAt: now,
+      })
+      .onConflictDoNothing({ target: messages.externalMessageId })
+      .returning({ id: messages.id });
+    if (created) {
+      await db
+        .update(conversations)
+        .set({
+          lastMessage: body,
+          lastMessageAt: now,
+          firstResponseAt: sql`coalesce(${conversations.firstResponseAt}, ${now.toISOString()}::timestamptz)`,
+          updatedAt: now,
+        })
+        .where(eq(conversations.id, conversationId));
+    }
+  }
+
+  if (channelType !== "web") return;
+  // El `recipient` puede ser un email: el visitante se identifica por el contacto.
+  const [contact] = await db
+    .select({ visitorId: contacts.externalId })
+    .from(conversations)
+    .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  publishEvent(SSE_EVENTS.MESSAGE_CREATED, {
+    conversationId,
+    outboundId: id,
+    direction: "outbound",
+    senderType: human ? "agent" : "bot",
+    channel: "web",
+    // El contacto web se guarda como `web:<id>`; el widget se suscribe con el id sin prefijo.
+    visitorId: contact?.visitorId?.replace(/^web:/, ""),
+    text: body,
+  });
+}
+
+/**
+ * Al tomar el control una persona: caduca las propuestas pendientes y frena las
+ * respuestas automáticas en cola, para que no salgan al reactivar la IA.
+ */
+export async function stopAutomatedReplies(conversationId: string, actor: string): Promise<void> {
+  const now = new Date();
+  const expired = await db
+    .update(approvals)
+    .set({ status: "expired", decidedAt: now, updatedAt: now })
+    .where(and(eq(approvals.conversationId, conversationId), eq(approvals.status, "pending")))
+    .returning({ id: approvals.id });
+  for (const row of expired) {
+    publishEvent(SSE_EVENTS.APPROVAL_DECIDED, { approvalId: row.id, conversationId, status: "expired" });
+    await recordAudit(actor, "approval.expired_human_mode", row.id, { conversationId });
+  }
+
+  const blocked = await db
+    .update(outboundMessages)
+    .set({ status: "failed", error: HUMAN_MODE_REASON, updatedAt: now })
+    .where(
+      and(
+        eq(outboundMessages.conversationId, conversationId),
+        ne(outboundMessages.authorType, "human"),
+        inArray(outboundMessages.status, ["approved", "queued"]),
+      ),
+    )
+    .returning({ id: outboundMessages.id });
+  for (const row of blocked) {
+    await recordAudit(actor, "outbound.blocked_human_mode", row.id, { conversationId });
+  }
+}
+
 export async function sendDueMessages(limit = 20): Promise<Omit<TickResult, "errors">> {
   const counters = { sent: 0, failed: 0, unknown: 0, skipped: 0, expired: 0, webhooksDelivered: 0, slaWarnings: 0 };
   let due: Row[];
@@ -123,6 +230,11 @@ export async function sendDueMessages(limit = 20): Promise<Omit<TickResult, "err
       if (!recipient) throw new Error("RECIPIENT_MISSING");
       const body = text(field(message, "body"));
 
+      // Última barrera, justo antes de enviar: todo lo no humano se trata como automático.
+      if (text(field(message, "authorType")) !== "human" && (await isHumanMode(conversationId))) {
+        throw new Error(HUMAN_MODE_REASON);
+      }
+
       const result = await sendViaChannel(
         channelType,
         channel.config,
@@ -130,10 +242,18 @@ export async function sendDueMessages(limit = 20): Promise<Omit<TickResult, "err
         body,
         normalizeAttachments(field(message, "attachments")),
       );
+      // En web no hay proveedor: el hilo y el aviso SON la entrega, van antes de "sent".
+      if (channelType === "web") await deliverToThread(message, channelType);
       await markOutbound(id, "sent", {
         externalMessageId: result.externalId,
         sentAt: new Date(),
       });
+      if (channelType !== "web") {
+        // Ya salió: fallar aquí no debe marcarlo como fallido (invitaría a reenviarlo).
+        await deliverToThread(message, channelType).catch((error: unknown) => {
+          publishEvent("dispatcher.failed", { stage: "thread", id, error: errorMessage(error) });
+        });
+      }
       publishEvent(SSE_EVENTS.CONVERSATION_UPDATED, {
         conversationId,
         messageId: id,
@@ -167,6 +287,20 @@ export async function sendDueMessages(limit = 20): Promise<Omit<TickResult, "err
     }
   }
   return counters;
+}
+
+/**
+ * Envía en el momento lo recién aprobado o escrito: en Vercel Hobby el cron solo
+ * corre una vez al día. El envío usa el mismo lease, así que no duplica, y un
+ * fallo aquí nunca rompe la petición (el mensaje queda en cola para el cron).
+ */
+export async function dispatchNow(): Promise<void> {
+  try {
+    await sendDueMessages();
+    await deliverOutboundWebhooks();
+  } catch (error) {
+    publishEvent("dispatcher.failed", { stage: "dispatchNow", error: errorMessage(error) });
+  }
 }
 
 export async function expireStaleApprovals(): Promise<number> {

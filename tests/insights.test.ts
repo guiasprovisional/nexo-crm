@@ -48,6 +48,39 @@ describe("classifyMessage", () => {
     expect(classifyMessage("Can I talk to a real person?").intent).toBe("humano");
     expect(classifyMessage("I need a human agent please").intent).toBe("humano");
   });
+  it.each([
+    "Quiero un humano",
+    "Necesito una persona",
+    "necesito a una persona, por favor",
+    "Operador",
+    "operadora, por favor",
+    "Un humano porfa",
+    "agente",
+    "Pásame con un operador",
+    "¿Me comunicas con alguien?",
+    "Quiero hablar con un agente",
+    "¿Me puedes pasar con un ejecutivo?",
+    "Que me atienda alguien",
+    "No quiero hablar con un bot",
+    "No, quiero un humano",
+  ])("pide humano en español: %s", (text) => {
+    expect(classifyMessage(text).intent).toBe("humano");
+  });
+  it.each([
+    "¿Tienen el curso de operador de montacargas?",
+    "¿Dan asesorías de matemáticas?",
+    "Soy operador logístico y quiero información",
+    "Quiero un curso de recursos humanos",
+    "¿El diplomado de desarrollo humano tiene certificado?",
+    "Una persona",
+    "Quiero inscribir a una persona",
+    "Quiero ser agente inmobiliario",
+    "No necesito un operador",
+    "¿Puedo pasar a alguien mi lugar?",
+    "Mi sistema operativo no conecta",
+  ])("no confunde con pedir un humano: %s", (text) => {
+    expect(classifyMessage(text).intent).not.toBe("humano");
+  });
   it("saludo o texto sin match cae en otro", () => {
     expect(classifyMessage("Hola, buenos días").intent).toBe("otro");
     expect(classifyMessage("xyz sin palabras clave").intent).toBe("otro");

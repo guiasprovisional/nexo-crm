@@ -1,4 +1,5 @@
-import { createOutboundMessage, getConversation } from "@/lib/repository";
+import { createOutboundMessage, getConversation, recordAudit, updateConversation } from "@/lib/repository";
+import { dispatchNow, stopAutomatedReplies } from "@/lib/dispatcher";
 import { resolveOutboundRecipient, recordHumanReply } from "@/lib/crm";
 import { requireAgent } from "@/lib/auth";
 import { CanonicalMessageSchema } from "@/lib/contracts";
@@ -24,6 +25,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const recipient = await resolveOutboundRecipient(id);
     if (!recipient) return bad("RECIPIENT_MISSING", "Esta conversación no tiene un destinatario válido.", 422);
 
+    // Responder a mano es tomar el control. Va antes de encolar para que, si algo
+    // falla, no quede la respuesta enviada con la IA todavía activa. Solo una
+    // persona reactiva la IA (PATCH de la conversación).
+    if (conversation.automationMode !== "human") {
+      await updateConversation(id, { automationMode: "human" });
+      await recordAudit(agent.email, "conversation.automation_mode", id, {
+        from: conversation.automationMode,
+        to: "human",
+        reason: "manual_reply",
+      });
+    }
+    await stopAutomatedReplies(id, agent.email);
+
     const outbound = await createOutboundMessage({
       conversationId: id,
       channelId: conversation.channelId,
@@ -40,6 +54,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       senderName: agent.displayName,
       outboundId: outbound.id,
     });
+    await dispatchNow();
     return ok(message, 202);
   } catch (error) {
     return handleError(error);

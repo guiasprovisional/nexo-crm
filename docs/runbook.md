@@ -100,7 +100,7 @@ Después de cualquier rotación: redeployar si la variable cambió en Vercel, ej
 - `GET /api/v1/key` muestra `usage_daily`, `usage_weekly`, `usage_monthly`, `limit_remaining` y `effective_budget` —la primera bandera que bloqueará requests—.
 - `AI_MONTHLY_BUDGET_USD` (default 10) es un **presupuesto interno aproximado**: el orquestador deja de proponer al superarlo. No sustituye a los límites de OpenRouter (key, workspace, guardrail, in-flight budget).
 - Errores de coste típicos: `402` (créditos/presupuesto en vuelo, mirar `error.metadata.limit_source` y `Retry-After`), `403` (presupuesto agotado), `429` (rate limit), `502` (fallo upstream, **no facturado**).
-- Modelos económicos verificados el 26 Nov 2026: `openai/gpt-4o-mini` $0,15/M entrada y $0,60/M salida; `google/gemini-2.5-flash-lite` desde $0,05/M entrada y $0,20/M salida. Los precios cambian: consultar https://openrouter.ai/models antes de cambiar `OPENROUTER_MODEL`.
+- Solo se usan modelos gratuitos (`:free`) de OpenRouter. El catálogo cambia: consultar https://openrouter.ai/models antes de fijar `OPENROUTER_MODEL`. Si ninguno responde, la IA devuelve un error y nunca pasa a un modelo de pago.
 - `AI_MAX_TOKENS=600` limita la salida por propuesta; bajarlo reduce coste y riesgo de respuestas largas. Los embeddings son deterministas y baratos: guardarlos en BD en vez de recalcularlos.
 - WhatsApp tiene coste propio de Meta: desde el 1 de octubre de 2026 se cobran los mensajes de servicio y las plantillas utility dentro de la ventana de 24 h (ver `docs/investigacion.md`, f). Ese coste es **adicional** a OpenRouter.
 

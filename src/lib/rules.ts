@@ -161,8 +161,15 @@ async function addLabel(conversationId: string, value: unknown): Promise<void> {
     .onConflictDoNothing();
 }
 
+/** La ingesta dispara con aggregateType "message": la conversación viaja en el payload. */
+function conversationIdOf(event: NormalizedEvent): string {
+  return event.aggregateType === "conversation"
+    ? event.aggregateId
+    : text(field(event.payload, "conversationId"));
+}
+
 async function executeActions(actions: RuleAction[], event: NormalizedEvent): Promise<void> {
-  const conversationId = event.aggregateType === "conversation" ? event.aggregateId : "";
+  const conversationId = conversationIdOf(event);
 
   for (const action of actions) {
     switch (action.type) {
@@ -191,7 +198,15 @@ async function executeActions(actions: RuleAction[], event: NormalizedEvent): Pr
         break;
       }
       case "reply_with_ai": {
-        if (!conversationId) break;
+        // No se responde a mensajes propios.
+        if (!UUID_PATTERN.test(conversationId) || event.payload.direction === "outbound") break;
+        // HITL: en modo humano la regla no pide propuesta.
+        const [current] = await db
+          .select({ automationMode: conversations.automationMode })
+          .from(conversations)
+          .where(eq(conversations.id, conversationId))
+          .limit(1);
+        if (current?.automationMode === "human") break;
         // Carga diferida: rules.ts se usa en la ingesta y ai.ts importa del canal.
         const { proposeReply } = await import("@/lib/ai");
         await proposeReply(conversationId);
@@ -222,10 +237,12 @@ async function recordRun(input: {
 }): Promise<void> {
   try {
     const workspaceId = await getWorkspaceId();
+    const conversationId = conversationIdOf(input.event);
     await db.insert(ruleRuns).values({
       workspaceId,
       ruleId: input.ruleId,
-      conversationId: UUID_PATTERN.test(input.event.aggregateId) ? input.event.aggregateId : null,
+      // Un id de mensaje aquí viola la FK y la ejecución se quedaba sin registrar.
+      conversationId: UUID_PATTERN.test(conversationId) ? conversationId : null,
       eventType: input.event.type,
       aggregateType: input.event.aggregateType,
       aggregateId: input.event.aggregateId,

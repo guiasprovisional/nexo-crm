@@ -103,6 +103,57 @@ describe("requireConfigured", () => {
   });
 });
 
+describe("secretos de producción (env.ts)", () => {
+  const NAMES = ["JWT_SECRET", "INGEST_TOKEN", "CRON_SECRET", "SEED_OWNER_PASSWORD"] as const;
+
+  /** env.ts parsea al importarse: cada caso lo recarga con su propio entorno. */
+  async function loadEnv(value: (name: string) => string | undefined, nodeEnv = "production") {
+    vi.resetModules();
+    vi.stubEnv("NODE_ENV", nodeEnv);
+    for (const name of NAMES) vi.stubEnv(name, value(name));
+    return import("@/lib/env");
+  }
+
+  it("una variable sin definir usa el default público y se rechaza", async () => {
+    const mod = await loadEnv(() => undefined);
+    expect(mod.insecureProductionSecrets()).toEqual([...NAMES]);
+    expect(() => mod.assertProductionSecrets()).toThrow(/CONFIGURACIÓN_INSEGURA.*JWT_SECRET/);
+  });
+
+  it("rechaza vacíos y valores que empiezan por REEMPLAZAR", async () => {
+    for (const bad of ["", "   ", "REEMPLAZAR_CON_CADENA_LARGA_Y_ALEATORIA"]) {
+      const mod = await loadEnv(() => bad);
+      expect(mod.insecureProductionSecrets()).toEqual([...NAMES]);
+    }
+  });
+
+  it("acepta valores reales y no incluye el valor en ningún mensaje", async () => {
+    const mod = await loadEnv((name) => `valor-real-${name}-4821`);
+    expect(mod.insecureProductionSecrets()).toEqual([]);
+    expect(() => mod.assertProductionSecrets()).not.toThrow();
+  });
+
+  it("señala solo la variable que falla", async () => {
+    const mod = await loadEnv((name) => (name === "CRON_SECRET" ? undefined : "valor-real-4821"));
+    expect(mod.insecureProductionSecrets()).toEqual(["CRON_SECRET"]);
+  });
+
+  it("en desarrollo no exige nada", async () => {
+    const mod = await loadEnv(() => undefined, "development");
+    expect(mod.insecureProductionSecrets()).toEqual([]);
+  });
+
+  it("OPENROUTER_MODEL de pago o ausente se convierte en el gratuito por defecto", async () => {
+    for (const configured of ["openai/gpt-4o-mini", "", undefined]) {
+      vi.stubEnv("OPENROUTER_MODEL", configured);
+      const mod = await loadEnv(() => undefined, "development");
+      expect(mod.env.OPENROUTER_MODEL).toBe("google/gemma-4-31b-it:free");
+    }
+    vi.stubEnv("OPENROUTER_MODEL", "z-ai/glm-5.3:free");
+    expect((await loadEnv(() => undefined, "development")).env.OPENROUTER_MODEL).toBe("z-ai/glm-5.3:free");
+  });
+});
+
 describe("maskSecretValue", () => {
   it("deja ver solamente los cuatro caracteres finales", () => {
     expect(maskSecretValue("sk_live_ABCDEF1234")).toBe("********1234");

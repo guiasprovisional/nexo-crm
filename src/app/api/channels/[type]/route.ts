@@ -1,10 +1,10 @@
 import { CHANNEL_TYPES } from "@/lib/contracts";
 import { upsertChannel } from "@/lib/repository";
-import { ok, bad, body, handleError, requireSession } from "../../_lib/http";
+import { ok, bad, body, handleError, requireAdmin } from "../../_lib/http";
 
 export async function PUT(req: Request, { params }: { params: Promise<{ type: string }> }) {
   try {
-    const denied = await requireSession(req);
+    const denied = await requireAdmin(req);
     if (denied) return denied;
     const { type } = await params;
     if (!CHANNEL_TYPES.includes(type as (typeof CHANNEL_TYPES)[number])) {

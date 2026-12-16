@@ -15,6 +15,7 @@ import type { IntegrationView } from "@/lib/contracts";
 import { AppShell } from "@/components/AppShell";
 import { fetchApi } from "@/components/api";
 import { Badge, EmptyState, ErrorBanner, LoadingState, PageHeader, type Tone } from "@/components/ui";
+import { ApiKeys } from "./ApiKeys";
 
 type IntegrationResponse = { integrations: IntegrationView[] };
 
@@ -54,7 +55,7 @@ function destinationFor(key: string): { href: string; label: string } | null {
     return { href: "/canales", label: "Configurar canal" };
   }
   if (key === "n8n") return { href: "/automatizaciones", label: "Ver automatizaciones" };
-  if (key === "api") return { href: "/ajustes", label: "Ver ajustes" };
+  if (key === "api") return { href: "#claves-api", label: "Gestionar claves de API" };
   return null;
 }
 
@@ -87,7 +88,7 @@ export default function IntegracionesPage() {
       <PageHeader
         eyebrow="Conexiones"
         title="Integraciones"
-        description="Estado real de cada conexión, calculado en el servidor. Nunca mostramos tokens ni secretos."
+        description="Estado real de cada conexión, calculado en el servidor. Nunca mostramos tokens ni secretos guardados."
       >
         <Badge tone="success" className="!px-3 !py-1.5 !text-xs">
           <span className="size-2 rounded-full bg-current" aria-hidden="true" />
@@ -156,6 +157,8 @@ export default function IntegracionesPage() {
           </ul>
         )
       )}
+
+      <ApiKeys />
     </AppShell>
   );
 }

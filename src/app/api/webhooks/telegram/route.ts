@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { getChannelConfig } from "@/lib/repository";
 import { getWorkspaceId } from "@/lib/channels/support";
 import { getInboundAdapter, handleTelegramCallback, handleTelegramText } from "@/lib/channels";
+import { dispatchNow } from "@/lib/dispatcher";
 import { ingestCanonicalMessage } from "@/lib/repository";
 import { ok, bad, handleError } from "../../_lib/http";
 
@@ -11,6 +12,7 @@ export const dynamic = "force-dynamic";
 
 /** Bot API llama a este endpoint. El secreto se configura con setWebhook. */
 export async function POST(req: Request) {
+  let claimedKey = "";
   try {
     const channel = await getChannelConfig("telegram");
     if (!channel) return bad("CHANNEL_NOT_CONFIGURED", "Telegram no está configurado.", 503);
@@ -39,15 +41,18 @@ export async function POST(req: Request) {
         .onConflictDoNothing()
         .returning({ id: events.id });
       if (!inserted) return ok({ duplicate: true });
+      claimedKey = `telegram:update:${updateId}`;
     }
 
     if (payload.callback_query) {
       await handleTelegramCallback(payload.callback_query as Record<string, unknown>);
+      await dispatchNow();
       return ok({ handled: "callback_query" });
     }
 
     const rawMessage = payload.message as Record<string, unknown> | undefined;
     if (rawMessage && (await handleTelegramText(rawMessage))) {
+      await dispatchNow();
       return ok({ handled: "edited_approval" });
     }
 
@@ -55,8 +60,18 @@ export async function POST(req: Request) {
     for (const message of messages) {
       await ingestCanonicalMessage(message);
     }
+    // Avisa a n8n al momento, sin esperar al cron diario.
+    await dispatchNow();
     return ok({ ingested: messages.length });
   } catch (error) {
+    // Sin esto el reintento de Telegram contaría como duplicado y el mensaje se perdería.
+    if (claimedKey) {
+      try {
+        await db.delete(events).where(eq(events.dedupeKey, claimedKey));
+      } catch {
+        // Se responde con el error original.
+      }
+    }
     return handleError(error);
   }
 }

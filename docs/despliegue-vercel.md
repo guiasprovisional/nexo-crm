@@ -32,7 +32,7 @@ Project → Settings → Environment Variables. Copiar todos los bloques de `.en
 | Bloque | Variables | Valor en producción |
 |---|---|---|
 | Núcleo | `DATABASE_URL`, `DIRECT_URL`, `JWT_SECRET`, `APP_URL`, `INGEST_TOKEN`, `CRON_SECRET` | Secretos aleatorios reales. `APP_URL` = `https://<dominio>`. Los defaults de `src/lib/env.ts` (`dev-only-change-me`, `dev-cron-secret`, etc.) **no son seguros en producción**. |
-| IA | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `EMBEDDING_MODEL`, `AI_ENABLED`, `AI_MAX_TOKENS`, `AI_PROPOSAL_TTL_MINUTES`, `AI_MONTHLY_BUDGET_USD` | La key real; modelo por defecto `openai/gpt-4o-mini`, embeddings `openai/text-embedding-3-small`. |
+| IA | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `AI_ENABLED`, `AI_MAX_TOKENS`, `AI_PROPOSAL_TTL_MINUTES`, `AI_MONTHLY_BUDGET_USD` | La key real. Solo se usan modelos `:free`; si `OPENROUTER_MODEL` no termina en `:free`, se ignora. |
 | Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_APPROVER_CHAT_IDS` | Ver `docs/canales.md`. El `secret_token` debe coincidir con `TELEGRAM_WEBHOOK_SECRET`. |
 | WhatsApp | `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_API_VERSION` | Versión actualizada a `v23.0`. Verificar changelog antes de subirla. |
 | Instagram | `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET`, `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_VERIFY_TOKEN`, `INSTAGRAM_API_VERSION` | Ver `docs/canales.md`. |

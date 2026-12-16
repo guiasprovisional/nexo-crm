@@ -16,6 +16,25 @@
   var email = script.getAttribute("data-nexo-email") || "";
   if (!url) return;
 
+  // Id aleatorio y estable por navegador: sin él cada mensaje abriría un contacto
+  // nuevo y las respuestas no llegarían al visitante.
+  function randomId() {
+    var bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    return Array.prototype.map.call(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+  }
+  if (!visitorId) {
+    try {
+      visitorId = window.localStorage.getItem("nexo-visitor-id") || "";
+      if (!visitorId) {
+        visitorId = "v_" + randomId();
+        window.localStorage.setItem("nexo-visitor-id", visitorId);
+      }
+    } catch (_) {
+      visitorId = "v_" + randomId();
+    }
+  }
+
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, function (char) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char];
@@ -119,7 +138,7 @@
     fetch(url + "/api/widget/message", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ visitorId: visitorId, name: name, email: email, text: text })
+      body: JSON.stringify({ visitorId: visitorId, clientMessageId: randomId(), name: name, email: email, text: text })
     }).then(function (response) {
       if (!response.ok) throw new Error("HTTP " + response.status);
     }).catch(function () {

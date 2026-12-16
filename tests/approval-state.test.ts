@@ -98,13 +98,14 @@ beforeEach(() => {
     vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })),
   );
   mocks.getChannelConfig.mockResolvedValue(null);
-  mocks.decideApproval.mockResolvedValue(undefined);
+  mocks.decideApproval.mockResolvedValue(true);
   mocks.createOutboundMessage.mockResolvedValue("outbound-1");
   mocks.recordAudit.mockResolvedValue(undefined);
   mocks.update.mockImplementation(() => queryWithRows([]));
-  // Primera select: hash del token; segunda: aiAction sin mensaje saliente previo.
+  // Selects en orden: hash del token, modo de la conversación y aiAction sin mensaje saliente previo.
   mocks.select
     .mockImplementationOnce(() => queryWithRows([{ hash: `hash:${token}` }]))
+    .mockImplementationOnce(() => queryWithRows([{ mode: "automatic" }]))
     .mockImplementationOnce(() => queryWithRows([]));
 });
 

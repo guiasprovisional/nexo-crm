@@ -1,5 +1,7 @@
 import { getApproval, decideApproval, createOutboundMessage, recordAudit } from "@/lib/repository";
 import { requireAgent } from "@/lib/auth";
+import { dispatchNow } from "@/lib/dispatcher";
+import { getAutomationMode } from "@/lib/crm";
 import { ok, bad, body, handleError } from "../../../_lib/http";
 
 export const dynamic = "force-dynamic";
@@ -12,6 +14,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     const approval = await getApproval(id);
     if (!approval) return bad("NOT_FOUND", "Aprobación no encontrada.", 404);
+    if ((await getAutomationMode(approval.conversationId)) === "human") {
+      return bad("HUMAN_MODE", "La conversación está en modo humano; no se puede aprobar la respuesta de IA.", 409);
+    }
     if (approval.status !== "pending") return bad("ALREADY_DECIDED", "Esta propuesta ya fue decidida.", 409);
     if (new Date(approval.expiresAt).getTime() < Date.now()) {
       await decideApproval(id, { status: "expired", approverAgentId: agent.id });
@@ -41,6 +46,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       idempotencyKey: `approval:${id}`,
     });
     await recordAudit(agent.email, "approve", id, { edited: Boolean(input.editedText) });
+    await dispatchNow();
     return ok({ id, status: "approved" });
   } catch (error) {
     return handleError(error);

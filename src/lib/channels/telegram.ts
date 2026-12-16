@@ -5,7 +5,7 @@ import {
   SSE_EVENTS,
   type CanonicalMessage,
 } from "@/lib/contracts";
-import { aiActions, approvals, events, outboundMessages } from "@/db/schema";
+import { aiActions, approvals, conversations, events, outboundMessages } from "@/db/schema";
 import { approverChatIds, env } from "@/lib/env";
 import { db } from "@/lib/db";
 import { safeEqual } from "@/lib/crypto";
@@ -275,6 +275,25 @@ async function createOutboundForApproval(
   return true;
 }
 
+async function isHumanMode(approval: Row): Promise<boolean> {
+  const [row] = await db
+    .select({ mode: conversations.automationMode })
+    .from(conversations)
+    .where(eq(conversations.id, text(field(approval, "conversationId"))))
+    .limit(1);
+  return row?.mode === "human";
+}
+
+/** Aviso best-effort al aprobador; nunca rompe el webhook. */
+async function tellApprover(chatId: string, message: string): Promise<void> {
+  try {
+    const botToken = text((await telegramConfig()).botToken) || env.TELEGRAM_BOT_TOKEN;
+    if (botToken) await callBot(botToken, "sendMessage", { chat_id: chatId, text: message });
+  } catch {
+    // La UI sigue disponible.
+  }
+}
+
 function isExpired(approval: Row): boolean {
   const expiresAt = asDate(field(approval, "expiresAt"));
   return !expiresAt || expiresAt.getTime() <= Date.now();
@@ -319,8 +338,13 @@ export async function handleTelegramCallback(callbackQuery: Record<string, unkno
     await answer("La propuesta ya no existe.");
     return;
   }
-  if (text(field(approval, "status")) !== "pending") {
-    await answer("Esta propuesta ya fue decidida.");
+  const status = text(field(approval, "status"));
+  if (status !== "pending") {
+    await answer(
+      status === "expired"
+        ? "La propuesta expiró o la conversación pasó a modo humano."
+        : "Esta propuesta ya fue decidida.",
+    );
     return;
   }
   if (isExpired(approval)) {
@@ -339,6 +363,11 @@ export async function handleTelegramCallback(callbackQuery: Record<string, unkno
     await answer("Token inválido.");
     return;
   }
+  // Rechazar siempre es seguro; aprobar o editar acabaría enviando una respuesta de IA.
+  if (data.action !== "reject" && (await isHumanMode(approval))) {
+    await answer("La conversación está en modo humano: no se puede aprobar la respuesta de IA.");
+    return;
+  }
 
   const finalText =
     text(field(approval, "editedText")) ||
@@ -346,7 +375,10 @@ export async function handleTelegramCallback(callbackQuery: Record<string, unkno
 
   if (data.action === "reject") {
     // No pasamos approverAgentId: es FK a agent y el chat_id de Telegram no lo es.
-    await decideApproval(data.approvalId, { status: "rejected" });
+    if (!(await decideApproval(data.approvalId, { status: "rejected" }))) {
+      await answer("Esta propuesta ya fue decidida.");
+      return;
+    }
     await recordAudit("telegram", "reject", data.approvalId, { chatId });
     publishEvent(SSE_EVENTS.APPROVAL_DECIDED, {
       approvalId: data.approvalId,
@@ -374,7 +406,10 @@ export async function handleTelegramCallback(callbackQuery: Record<string, unkno
     return;
   }
 
-  await decideApproval(data.approvalId, { status: "approved" });
+  if (!(await decideApproval(data.approvalId, { status: "approved" }))) {
+    await answer("Esta propuesta ya fue decidida.");
+    return;
+  }
   await createOutboundForApproval(approval, finalText, chatId);
   publishEvent(SSE_EVENTS.APPROVAL_DECIDED, {
     approvalId: data.approvalId,
@@ -403,7 +438,10 @@ export async function handleTelegramText(message: Record<string, unknown>): Prom
   } catch {
     return true;
   }
-  if (text(field(approval, "status")) !== "pending" || isExpired(approval)) return true;
+  if (text(field(approval, "status")) !== "pending" || isExpired(approval)) {
+    await tellApprover(chatId, "La propuesta ya no está vigente: tu texto no se envió.");
+    return true;
+  }
   const storedHash = await readTokenHash(pending.approvalId);
   let tokenValid = false;
   try {
@@ -412,8 +450,15 @@ export async function handleTelegramText(message: Record<string, unknown>): Prom
     tokenValid = false;
   }
   if (!tokenValid) return true;
+  if (await isHumanMode(approval)) {
+    await tellApprover(chatId, "La conversación está en modo humano: tu texto no se envió. Responde desde la bandeja.");
+    return true;
+  }
 
-  await decideApproval(pending.approvalId, { status: "approved", editedText: body });
+  if (!(await decideApproval(pending.approvalId, { status: "approved", editedText: body }))) {
+    await tellApprover(chatId, "Esta propuesta ya fue decidida: tu texto no se envió.");
+    return true;
+  }
   await createOutboundForApproval({ ...approval, editedText: body }, body, chatId);
   publishEvent(SSE_EVENTS.APPROVAL_DECIDED, {
     approvalId: pending.approvalId,

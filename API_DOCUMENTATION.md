@@ -13,23 +13,69 @@ Todas las respuestas correctas tienen la forma `{ "data": ... }`; los errores,
 
 | Credencial | Cómo se envía | Dónde se usa |
 |---|---|---|
-| **Sesión de agente (JWT HS256, 7 días)** | Cookie `nexo_token` (httpOnly, SameSite=Lax, Secure en producción) **o** `Authorization: Bearer <JWT>` | Todos los endpoints del dashboard. El JWT es el que `POST /api/auth/login` escribe en la cookie; para usarlo como Bearer, lee el valor de `nexo_token` de tu jar de cookies. `requireAgent` además exige que el agente esté activo. |
+| **Sesión de agente (JWT HS256, 7 días)** | Cookie `nexo_token` (httpOnly, SameSite=Lax, Secure en producción) **o** `Authorization: Bearer <JWT>` | Todos los endpoints del dashboard. El JWT es el que `POST /api/auth/login` escribe en la cookie; para usarlo como Bearer, lee el valor de `nexo_token` de tu jar de cookies. En cada petición se exige que el agente exista y esté activo. |
 | `CRON_SECRET` | `Authorization: Bearer $CRON_SECRET` | `GET /api/cron/tick` y, **solo en producción**, `POST /api/auth/bootstrap`. |
 | `INGEST_TOKEN` | Header `x-ingest-token: $INGEST_TOKEN` | `POST /api/internal/ingest`. |
-| `N8N_WEBHOOK_TOKEN` | `Authorization: Bearer $N8N_WEBHOOK_TOKEN` | `POST /api/automations/reply`. Si la variable está vacía responde `503 NOT_CONFIGURED`. |
+| `N8N_WEBHOOK_TOKEN` | `Authorization: Bearer $N8N_WEBHOOK_TOKEN` | `GET /api/automations/conversations/[id]` y `POST /api/automations/reply`. Si la variable está vacía responden `503 NOT_CONFIGURED`. |
+| `API_ACCESS_TOKEN` | `Authorization: Bearer $API_ACCESS_TOKEN` | **Solo lectura** (`GET`): `/api/contacts`, `/api/contacts/[id]`, `/api/contacts/[id]/notes`, `/api/conversations/[id]`, `/api/labels`, `/api/opportunities`, `/api/agents`, `/api/teams`, `/api/integrations`. Vacía, queda desactivado. |
 | `X-Telegram-Bot-Api-Secret-Token` | Header con el secreto configurado en el canal Telegram (`verifyToken` en BD, respaldo `TELEGRAM_WEBHOOK_SECRET`) | `POST /api/webhooks/telegram`. |
 | `X-Hub-Signature-256` | Firma HMAC-SHA256 del body crudo con el `appSecret` del canal (respaldo `accessToken`) | `POST /api/webhooks/whatsapp` y `/api/webhooks/instagram`. |
 | `hub.mode` / `hub.verify_token` / `hub.challenge` | Query string | `GET /api/webhooks/whatsapp` y `/api/webhooks/instagram` (verificación de Meta). |
 | **Público** | Sin credencial | `GET /api/health`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/widget/message` (origin allowlist opcional), `GET /api/stream` con `visitorId`. |
 
-`API_ACCESS_TOKEN` aparece en `.env.example` y se informa en `GET /api/integrations`,
-pero **ninguna ruta lo acepta hoy como credencial**: la autorización del dashboard es JWT/cookie.
+**Mínimo privilegio del token de API:** no actúa en nombre de ningún agente ni tiene rol de
+`owner`/`admin`. No puede escribir nada (`403 FORBIDDEN`), y por tanto tampoco aprobar ni
+rechazar propuestas. Los endpoints que no aparecen en su fila responden `401`.
+
+**Roles:** cambiar la configuración de un canal, borrar contactos y leer la auditoría
+exige una sesión con rol `owner` o `admin`.
+
+### Claves de API para integraciones (n8n, Meta Muse)
+
+Un `owner` o `admin` las crea y revoca en **Integraciones**. La clave completa se muestra una sola vez; en la base solo queda su SHA-256.
+
+- **URL base:** la de tu despliegue (`$NEXO_URL`, también visible en Integraciones).
+- **Cabecera:** `Authorization: Bearer nexo_…`. Sin cookie ni `Origin`.
+- **Permisos:** rol `admin` (nunca `owner`). Clave desconocida o revocada: `401`. Límite: 120 solicitudes por minuto e IP (`429 RATE_LIMITED`).
+- **Auditoría:** el actor es `api-key:<nombre> (<id>)`; cada escritura deja además una entrada `api_key.request`.
+
+| Endpoint | Métodos |
+|---|---|
+| `/api/contacts` | GET, POST |
+| `/api/contacts/[id]` | GET, PATCH, DELETE |
+| `/api/contacts/[id]/notes` | GET, POST |
+| `/api/notes/[id]` | DELETE |
+| `/api/conversations` | GET |
+| `/api/conversations/[id]` | GET, PATCH |
+| `/api/conversations/[id]/messages` | POST |
+| `/api/approvals` | GET |
+| `/api/approvals/[id]/approve`, `/api/approvals/[id]/reject` | POST |
+| `/api/labels` | GET, POST |
+| `/api/labels/[id]` | PATCH, DELETE |
+| `/api/opportunities` | GET, POST |
+| `/api/opportunities/[id]` | PATCH, DELETE |
+| `/api/channels` | GET |
+| `/api/channels/[type]` | PUT |
+| `/api/agents`, `/api/teams`, `/api/integrations` | GET |
+| `/api/stats`, `/api/analytics`, `/api/audit`, `/api/stream` | GET |
+| `/api/classification` | GET |
+| `/api/classification/run` | POST |
+| `/api/ai/chat`, `/api/ai/suggest`, `/api/ai/summarize`, `/api/ai/translate` | POST |
+
+**No** sirven para `/api/api-keys`, `/api/assistant`, `/api/knowledge` (requieren sesión) ni para `/api/automations/*` (usan `N8N_WEBHOOK_TOKEN`).
+
+**Atención:** una clave puede aprobar propuestas de IA y enviar mensajes sin que intervenga una persona. Un `POST` a `/messages` cuenta como respuesta humana y pasa la conversación a modo humano. Entrega claves solo a integraciones de confianza.
+
+```bash
+curl -sS "$NEXO_URL/api/contacts?limit=10" -H "Authorization: Bearer $NEXO_API_KEY"
+```
 
 ### Códigos de error habituales
 
 | Código | HTTP | Significado |
 |---|---|---|
-| `UNAUTHORIZED` | 401 | Falta sesión JWT válida, token de cron/ingest inválido o agente inactivo. |
+| `UNAUTHORIZED` | 401 | Falta sesión JWT válida, token de cron/ingest inválido, o agente inactivo o borrado. |
+| `FORBIDDEN` | 403 | Rol insuficiente, o intento de escritura con `API_ACCESS_TOKEN`. |
 | `FORBIDDEN` | 401 | Bootstrap en producción sin `Bearer $CRON_SECRET`. |
 | `NOT_CONFIGURED` | 503 | Integración sin token configurado (n8n, cron). |
 | `BODY_INVALID` | 400 | El cuerpo no es JSON válido. |
@@ -61,7 +107,7 @@ pero **ninguna ruta lo acepta hoy como credencial**: la autorización del dashbo
 | POST | `/api/contacts` | `{ displayName, externalId?, email?, phone?, lifecycleStage?, attributes? }` | `{ contact, possibleDuplicates: string[] }` **201** | `INVALID_CONTACT` 400, `DUPLICATE_EXTERNAL_ID` 409 |
 | GET | `/api/contacts/[id]` | — | `ContactView` | `NOT_FOUND` 404, 401 |
 | PATCH | `/api/contacts/[id]` | Campos de contacto (partial; `externalId` no se actualiza) | `{ contact, possibleDuplicates }` | `INVALID_CONTACT` 400, `NOT_FOUND` 404 |
-| DELETE | `/api/contacts/[id]` | — | `{ id, deleted:true }` | `NOT_FOUND` 404 |
+| DELETE | `/api/contacts/[id]` | Solo `owner`/`admin` | `{ id, deleted:true }` | `FORBIDDEN` 403, `NOT_FOUND` 404 |
 | GET | `/api/contacts/[id]/notes` | — | `NoteView[]` | 401 |
 | POST | `/api/contacts/[id]/notes` | `{ body }` (1–4000 chars) | `NoteView` **201** | `INVALID_NOTE` 400 |
 | DELETE | `/api/notes/[id]` | — | `{ id, deleted:true }` | `NOT_FOUND` 404 |
@@ -84,8 +130,8 @@ pero **ninguna ruta lo acepta hoy como credencial**: la autorización del dashbo
 | DELETE | `/api/opportunities/[id]` | — | `{ id, deleted:true }` | `NOT_FOUND` 404 |
 | GET | `/api/integrations` | — | `{ integrations, webhookSecretConfigured, apiTokenConfigured, n8nTokenConfigured }` | 401 |
 | GET | `/api/channels` | — | `ChannelView[]` (secretos enmascarados como `••••••`) | 401 |
-| PUT | `/api/channels/[type]` | `{ config:{ ... } }` (`type` ∈ `web,telegram,email,whatsapp,instagram`) | `{ type, saved:true }` | `UNKNOWN_CHANNEL` 404, `INVALID_CONFIG` 400 |
-| GET | `/api/audit` | `?limit=` (por defecto 100) | `AuditLogView[]` | 401 |
+| PUT | `/api/channels/[type]` | Solo `owner`/`admin`. `{ config:{ ... } }` (`type` ∈ `web,telegram,email,whatsapp,instagram`) | `{ type, saved:true }` | `FORBIDDEN` 403, `UNKNOWN_CHANNEL` 404, `INVALID_CONFIG` 400 |
+| GET | `/api/audit` | Solo `owner`/`admin`. `?limit=` (por defecto 100) | `AuditLogView[]` | 401, `FORBIDDEN` 403 |
 | GET | `/api/stream` | Sin `visitorId`: exige sesión. Con `visitorId`: público, solo eventos de ese visitante | `text/event-stream` (SSE) | `UNAUTHORIZED` 401, `INVALID_VISITOR` 400 |
 
 `ConversationView` incluye `automationMode: "automatic" | "human"`. Los estados de
@@ -102,6 +148,7 @@ Las definiciones exactas de los view types están en `src/lib/contracts.ts`.
 | POST | `/api/webhooks/whatsapp` | `X-Hub-Signature-256` | Payload de Meta Cloud API | `{ ingested:n }` | `CHANNEL_NOT_CONFIGURED` 503, `INVALID_SIGNATURE` 401 |
 | GET | `/api/webhooks/instagram` | `hub.verify_token` | Igual que WhatsApp | `text/plain` con el challenge | `VERIFICATION_FAILED` 403 |
 | POST | `/api/webhooks/instagram` | `X-Hub-Signature-256` | Payload de Instagram Graph API | `{ ingested:n }` | `CHANNEL_NOT_CONFIGURED` 503, `INVALID_SIGNATURE` 401 |
+| GET | `/api/automations/conversations/[id]` | Bearer `N8N_WEBHOOK_TOKEN` | — | `{ automationMode, status, priority, labels }` (nada más: ni contacto ni mensajes) | `INVALID_N8N_TOKEN` 401, `NOT_CONFIGURED` 503, `NOT_FOUND` 404 |
 | POST | `/api/automations/reply` | Bearer `N8N_WEBHOOK_TOKEN` | `{ conversationId, text, dedupeKey? }` | `{ approvalId, conversationId, status:"pending", requiresHumanApproval:true }` **201**; duplicado: `{ approvalId, duplicate:true }` **200** | `INVALID_N8N_TOKEN` 401, `NOT_CONFIGURED` 503, `INVALID_REPLY` 400, `NOT_FOUND` 404, `HUMAN_MODE` 409 |
 
 **Importante:** ninguna propuesta de n8n se envía sola. `/api/automations/reply`
@@ -158,6 +205,14 @@ curl -sS -X POST "$NEXO_URL/api/automations/reply" \
   -H 'Content-Type: application/json' \
   -d '{"conversationId":"CONVERSATION_ID","text":"Hola, ¿en qué podemos ayudarte?","dedupeKey":"n8n-MESSAGE_ID"}'
 # -> {"data":{"approvalId":"...","conversationId":"...","status":"pending","requiresHumanApproval":true}}
+```
+
+Antes de proponer, n8n puede consultar el estado actual de la conversación:
+
+```bash
+curl -sS "$NEXO_URL/api/automations/conversations/CONVERSATION_ID" \
+  -H "Authorization: Bearer $N8N_WEBHOOK_TOKEN"
+# -> {"data":{"automationMode":"automatic","status":"open","priority":"normal","labels":[]}}
 ```
 
 ### 3.5 Webhook de Telegram (simular un update)

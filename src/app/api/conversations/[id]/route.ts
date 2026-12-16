@@ -1,5 +1,6 @@
 import { getConversation, getConversationMessages, updateConversation, recordAudit } from "@/lib/repository";
 import { ConversationPatchSchema } from "@/lib/contracts";
+import { stopAutomatedReplies } from "@/lib/dispatcher";
 import { requireAgent } from "@/lib/auth";
 import { ok, bad, body, handleError } from "../../_lib/http";
 
@@ -43,6 +44,12 @@ export async function PATCH(req: Request, { params }: Ctx) {
         from: before.automationMode,
         to: parsed.data.automationMode,
       });
+    }
+    // Al tomar el control, y también al reactivar la IA (la ingesta pasa a humano
+    // sin limpiar), no deben quedar respuestas automáticas viejas.
+    const mode = parsed.data.automationMode;
+    if (mode === "human" || (mode === "automatic" && before.automationMode === "human")) {
+      await stopAutomatedReplies(id, agent.email);
     }
     return ok(await getConversation(id));
   } catch (error) {

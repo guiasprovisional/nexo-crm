@@ -1,4 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({ ingest: vi.fn(), resolve: vi.fn(), config: vi.fn() }));
+
+vi.mock("@/lib/db", () => ({ db: {}, sql: () => ({}) }));
+vi.mock("@/lib/repository", () => ({
+  getChannelConfig: h.config,
+  ingestCanonicalMessage: h.ingest,
+  resolveWebContactExternalId: h.resolve,
+}));
+
+import { POST } from "@/app/api/widget/message/route";
 import { CanonicalMessageSchema, type CanonicalMessage } from "@/lib/contracts";
 
 /**
@@ -53,5 +64,45 @@ describe("ingestCanonicalMessage (contrato de dedupe)", () => {
       text: "Gracias",
     });
     expect(other.created).toBe(true);
+  });
+});
+
+describe("ruta del widget", () => {
+  const post = (body: object, origin: string | null = "https://tienda.test") =>
+    POST(
+      new Request("https://nexo.test/api/widget/message", {
+        method: "POST",
+        headers: origin ? { origin } : {},
+        body: JSON.stringify(body),
+      }),
+    );
+  const sent = () => h.ingest.mock.calls.map(([parsed]) => parsed as CanonicalMessage);
+
+  beforeEach(() => {
+    h.ingest.mockReset().mockResolvedValue({ conversationId: "c", messageId: "m", created: true });
+    h.resolve.mockReset().mockImplementation(async (id: string) => `web:${id}`);
+    h.config.mockResolvedValue({ id: undefined, config: { allowedOrigins: "https://tienda.test" } });
+  });
+
+  it("sin cabecera Origin no salta la lista permitida", async () => {
+    expect((await post({ text: "hola" }, null)).status).toBe(403);
+    expect((await post({ text: "hola" }, "https://otro.test")).status).toBe(403);
+    expect(h.ingest).not.toHaveBeenCalled();
+  });
+
+  it("el visitante va en el espacio web: y el reintento repite la clave", async () => {
+    const body = { visitorId: "5215550102030", clientMessageId: "abc", text: "hola" };
+    expect((await post(body)).status).toBe(202);
+    await post(body);
+    await post({ ...body, clientMessageId: undefined });
+    const [first, retry, other] = sent();
+    expect(first.contact.externalId).toBe("web:5215550102030");
+    expect(retry.externalId).toBe(first.externalId);
+    expect(other.externalId).not.toBe(first.externalId);
+  });
+
+  it("un visitorId vacío (widget sin identificador) no falla", async () => {
+    expect((await post({ visitorId: "", text: "hola" })).status).toBe(202);
+    expect(sent()[0].contact.externalId).toMatch(/^web:.+/);
   });
 });

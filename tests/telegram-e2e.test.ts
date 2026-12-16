@@ -256,6 +256,7 @@ beforeEach(() => {
     async (_id: string, decision: { status: string; editedText?: string }) => {
       approval.status = decision.status as ApprovalViewLike["status"];
       if (decision.editedText) approval.editedText = decision.editedText;
+      return true;
     },
   );
   mocks.createOutboundMessage.mockImplementation(async (input: Record<string, unknown>) => {

@@ -17,10 +17,6 @@ import {
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
-function signatureSecret(config: Record<string, unknown>): string {
-  return text(config.appSecret) || text(config.accessToken);
-}
-
 async function equalsSecret(a: string, b: string): Promise<boolean> {
   if (!a || !b) return false;
   try {
@@ -43,7 +39,8 @@ export const whatsappInbound: InboundAdapter = {
     }
     // Guardamos el body crudo: los routes de Next lo leen antes que el adapter.
     const raw = await readRawBody(request).catch(() => "");
-    return verifyMetaSignature(raw, request.headers.get("x-hub-signature-256"), signatureSecret(config));
+    // Meta firma con el app secret; sin él se rechaza (el access token no sirve de clave).
+    return verifyMetaSignature(raw, request.headers.get("x-hub-signature-256"), text(config.appSecret));
   },
 
   async parse(request): Promise<CanonicalMessage[]> {

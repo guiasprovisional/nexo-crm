@@ -47,7 +47,10 @@ Referencia: `vercel.json` (cron y `maxDuration`), `docs/migrations/0001_crm_enha
 5. Vuelve a ejecutar `docs/migrations/0001_crm_enhancements.sql` (opcional pero
    recomendado: así cubres cualquier base creada en el paso 4).
 6. En **SQL Editor** ejecuta `docs/rls-policies.sql`: activa RLS en todas las
-   tablas y añade la política de solo lectura para `anon`/`authenticated`.
+   tablas **sin ninguna política** y revoca todo privilegio a
+   `anon`/`authenticated` (deny-all). Si ejecutaste una versión anterior, que
+   permitía leer todas las tablas con la llave pública, vuelve a ejecutarlo y
+   rota las contraseñas y los tokens como indica la cabecera del archivo.
    La autorización real está en la API con JWT; RLS es defensa en profundidad.
    El servidor entra con `DATABASE_URL` (rol propietario/service-role) y no usa
    Supabase Auth en el navegador.
@@ -117,11 +120,12 @@ Referencia: `vercel.json` (cron y `maxDuration`), `docs/migrations/0001_crm_enha
    | `JWT_SECRET` | Cadena larga y aleatoria (nunca `dev-only-change-me`). |
    | `INGEST_TOKEN` | Secreto del header `x-ingest-token`. |
    | `CRON_SECRET` | Secreto del cron y del bootstrap. |
-   | `SEED_OWNER_PASSWORD` | Contraseña del owner (nunca `nexo123`). |
+   | `SEED_OWNER_PASSWORD` | Contraseña del owner (nunca `nexo123`). Sin ella, o con la de ejemplo, las rutas protegidas responden 500 en producción y no se crea el owner contra una base remota. |
    | `APP_URL` | `https://<dominio-real-obtenido-al-desplegar>`. |
 
-   Opcionales según lo que actives: `API_ACCESS_TOKEN` (hoy solo se informa en
-   `/api/integrations`), `N8N_WEBHOOK_TOKEN` (protege `/api/automations/reply`),
+   Opcionales según lo que actives: `API_ACCESS_TOKEN` (API de solo lectura; ver
+   `API_DOCUMENTATION.md`), `N8N_WEBHOOK_TOKEN` (protege `/api/automations/reply`
+   y `/api/automations/conversations/[id]`),
    `OUTBOUND_WEBHOOK_URL` + `OUTBOUND_WEBHOOK_SECRET` (eventos HMAC hacia n8n),
    `OPENROUTER_API_KEY` (sin ella no hay IA), credenciales de Telegram/Meta y
    las de Storage. `NODE_ENV` lo fija Vercel; no lo definas a mano.

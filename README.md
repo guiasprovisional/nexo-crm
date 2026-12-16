@@ -14,7 +14,7 @@
 - **Modo automático / humano por conversación** (`automationMode`): en modo `human`, n8n no puede proponer respuestas; la UI puede cambiarlo desde un PATCH.
 - **Aprobación humana obligatoria:** IA y n8n solo crean aprobaciones `pending`; el `dispatcher` es el único que envía, con idempotencia y auditoría.
 - **Integraciones con estado real:** `/api/integrations` calcula `connected`/`pending` desde la configuración cifrada y las variables de entorno (no es una lista decorativa).
-- **n8n:** evento saliente `message.created` con firma HMAC-SHA256 (`x-nexo-signature`); la respuesta de n8n entra por `/api/automations/reply` y **nunca envía directo**.
+- **n8n:** evento saliente `message.created` con firma HMAC-SHA256 (`x-nexo-signature`); la respuesta de n8n entra por `/api/automations/reply` y **nunca envía directo**; el estado de una conversación se consulta en `GET /api/automations/conversations/[id]`.
 - **Dedupe:** `update_id` de Telegram, `externalMessageId`, `dedupeKey` de eventos y claves de idempotencia en las salidas.
 - **SSE** en `/api/stream` con modo público filtrado por `visitorId`; la UI usa polling como fallback.
 
@@ -24,7 +24,7 @@
 - **Meta (WhatsApp/Instagram):** los adapters y los webhooks existen, pero la verificación de negocio, los tokens y las plantillas aprobadas se hacen fuera de este repo, en Meta.
 - **IA:** requiere `OPENROUTER_API_KEY` real; sin ella `aiEnabled` es `false` y no hay propuestas.
 - **Cron en Hobby:** `vercel.json` ejecuta `/api/cron/tick` **una vez al día**. Para drenar cada minuto hace falta Pro o un cron externo.
-- `API_ACCESS_TOKEN` está declarado y se informa en `/api/integrations`, pero hoy **no autoriza peticiones**: la API usa JWT en cookie `nexo_token` o `Authorization: Bearer <JWT>`.
+- `API_ACCESS_TOKEN` es opcional y **solo de lectura**: no puede escribir, aprobar propuestas ni actuar como owner. El dashboard usa JWT en cookie `nexo_token` o `Authorization: Bearer <JWT>`. Para integraciones que escriben (n8n, Meta Muse) crea claves de API en **Integraciones**.
 
 La referencia de rutas, bodies y respuestas está en `API_DOCUMENTATION.md`.
 
@@ -62,7 +62,7 @@ curl -X POST http://localhost:3000/api/auth/bootstrap
 
 En producción ese endpoint exige `Authorization: Bearer $CRON_SECRET`. Ver `API_DOCUMENTATION.md`.
 
-Abre `http://localhost:3000/inbox`. Usuario inicial: `owner@nexo.local` / contraseña definida en `SEED_OWNER_PASSWORD` (por defecto `nexo123`). **Cámbiala antes de exponer la app.**
+Abre `http://localhost:3000/inbox`. Usuario inicial: `owner@nexo.local` / contraseña definida en `SEED_OWNER_PASSWORD` (`nexo123` solo si no la defines y la base es local; en producción o contra una base remota es obligatorio definirla). **Cámbiala antes de exponer la app.**
 
 Comandos útiles:
 
@@ -124,7 +124,7 @@ Cliente → webhook / widget → adapter (verifica firma) → POST /api/internal
 - `API_DOCUMENTATION.md` — rutas reales, autenticación, bodies, respuestas, curl y contrato HMAC hacia n8n.
 - `DEPLOYMENT.md` — Supabase → GitHub → Vercel, paso a paso, con bootstrap y verificación HTTPS.
 - `docs/migrations/0001_crm_enhancements.sql` — `automationMode`, tabla `opportunity` y pgvector.
-- `docs/rls-policies.sql` — RLS y política de solo lectura (defensa en profundidad).
+- `docs/rls-policies.sql` — RLS deny-all para las llaves públicas de Supabase (defensa en profundidad).
 - Guías existentes: `docs/arquitectura.md`, `docs/canales.md`, `docs/investigacion.md`, `docs/runbook.md`, `docs/supabase-setup.md`, `docs/despliegue-vercel.md`.
 
 ---

@@ -1,8 +1,10 @@
 "use client";
 
-import { Bot, Clock3, MessagesSquare, Timer, UserRound, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Bot, Clock3, MessagesSquare, Sparkles, Timer, UserRound, type LucideIcon } from "lucide-react";
 import clsx from "clsx";
 import type { StatsView } from "@/lib/contracts";
+import { fetchApi } from "@/components/api";
 import { EmptyState } from "@/components/ui";
 
 /**
@@ -32,6 +34,89 @@ function formatAvg(value: number | null | undefined): string {
 }
 
 type OperationCard = { label: string; value: string; icon: LucideIcon; toneClass: string };
+
+type ClassificationCounts = { ai: number; rules: number };
+
+function ClassificationPanel() {
+  const [counts, setCounts] = useState<ClassificationCounts | null>(null);
+  const [running, setRunning] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setCounts(await fetchApi<ClassificationCounts>("/api/classification"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo cargar la clasificación.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function run() {
+    setRunning(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const result = await fetchApi<{ processed: number; ai: number; rules: number }>("/api/classification/run", {
+        method: "POST",
+      });
+      setNotice(
+        result.processed === 0
+          ? "No hay conversaciones pendientes de clasificar."
+          : `Procesadas: ${result.processed}. Con IA: ${result.ai}. Con reglas: ${result.rules}.`,
+      );
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "No se pudo clasificar.");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <section className="surface mt-5 p-5" aria-label="Clasificación con IA">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="font-display text-base font-semibold text-navy">Clasificación con IA</h3>
+          <p className="text-xs text-muted">Conversaciones clasificadas por IA o solo por reglas</p>
+        </div>
+        <button type="button" className="btn-primary" onClick={() => void run()} disabled={running}>
+          <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
+          {running ? "Clasificando…" : "Clasificar con IA"}
+        </button>
+      </div>
+
+      {counts && counts.ai + counts.rules === 0 ? (
+        <EmptyState
+          icon={Sparkles}
+          title="Aún no hay clasificaciones"
+          description="Las conversaciones se clasifican al llegar mensajes o con el botón «Clasificar con IA»."
+        />
+      ) : (
+        <dl className="mt-4 flex gap-8">
+          <div>
+            <dt className="text-xs text-muted">Por IA</dt>
+            <dd className="tabular font-display text-[1.75rem] font-semibold text-navy">{formatCount(counts?.ai)}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted">Por reglas</dt>
+            <dd className="tabular font-display text-[1.75rem] font-semibold text-navy">{formatCount(counts?.rules)}</dd>
+          </div>
+        </dl>
+      )}
+
+      <p role="status" className="mt-3 text-xs text-muted">{notice}</p>
+      {error ? (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
 
 export function OperationSection({ stats }: { stats: StatsView }) {
   const totalConversations = stats.total ?? stats.open + stats.pending + stats.resolved;
@@ -110,6 +195,8 @@ export function OperationSection({ stats }: { stats: StatsView }) {
           )}
         </section>
       </div>
+
+      <ClassificationPanel />
     </section>
   );
 }

@@ -1,6 +1,6 @@
 import { seed } from "@/db/seed";
 import { ok, bad, handleError, requireBearerToken } from "../../_lib/http";
-import { env } from "@/lib/env";
+import { env, assertProductionSecrets } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +16,7 @@ export async function POST(req: Request) {
         return bad("INSECURE_CONFIG", "Configura CRON_SECRET antes de desplegar.", 503);
       }
     }
+    assertProductionSecrets();
     await seed();
     return ok({ bootstrapped: true });
   } catch (error) {

@@ -6,6 +6,7 @@
  *   DATABASE_URL=postgres://... node scripts/seed-demo.mjs
  *
  * Idempotente: si ya existen contactos demo, no inserta nada.
+ * Contra una base remota exige --remote-ok y SEED_OWNER_PASSWORD.
  */
 import "dotenv/config";
 import postgres from "postgres";
@@ -13,8 +14,21 @@ import bcrypt from "bcryptjs";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("Define DATABASE_URL");
-if (/supabase|neon|vercel/i.test(url) && !process.argv.includes("--remote-ok")) {
+const isLocalHost = () => {
+  try {
+    return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
+const isRemote = /supabase|neon|vercel/i.test(url) || !isLocalHost();
+if (isRemote && !process.argv.includes("--remote-ok")) {
   throw new Error("Parece una base remota. Usa --remote-ok solo si de verdad es un entorno de pruebas.");
+}
+const ownerPassword = process.env.SEED_OWNER_PASSWORD || "";
+const isPublicPassword = !ownerPassword || ownerPassword === "nexo123" || ownerPassword.startsWith("REEMPLAZAR_");
+if ((isRemote || process.env.NODE_ENV === "production") && isPublicPassword) {
+  throw new Error("Define SEED_OWNER_PASSWORD (distinta de la de ejemplo) para sembrar una base remota.");
 }
 const sql = postgres(url, { max: 1 });
 const ago = (min) => new Date(Date.now() - min * 60_000);
@@ -26,7 +40,7 @@ try {
 
   let [owner] = await sql`select id from agent where email = 'owner@nexo.local'`;
   if (!owner) {
-    const hash = await bcrypt.hash(process.env.SEED_OWNER_PASSWORD ?? "nexo123", 12);
+    const hash = await bcrypt.hash(ownerPassword || "nexo123", 12);
     [owner] = await sql`insert into agent ("workspaceId", email, "passwordHash", "displayName", role, active)
       values (${W}, 'owner@nexo.local', ${hash}, 'Kevin (owner)', 'owner', true) returning id`;
   }
