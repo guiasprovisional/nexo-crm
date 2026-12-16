@@ -37,6 +37,13 @@ export async function PATCH(req: Request, { params }: Ctx) {
       before: { status: before.status, priority: before.priority, automationMode: before.automationMode },
       patch: parsed.data,
     });
+    // CRM 3.0: auditoría específica cuando cambia el modo de automatización.
+    if (parsed.data.automationMode !== undefined && parsed.data.automationMode !== before.automationMode) {
+      await recordAudit(agent.email, "conversation.automation_mode", id, {
+        from: before.automationMode,
+        to: parsed.data.automationMode,
+      });
+    }
     return ok(await getConversation(id));
   } catch (error) {
     return handleError(error);

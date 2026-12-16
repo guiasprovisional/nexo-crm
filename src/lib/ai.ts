@@ -286,6 +286,8 @@ export async function proposeReply(conversationId: string): Promise<string | nul
       getConversation(conversationId),
       getConversationMessages(conversationId),
     ]);
+    // HITL (CRM 3.0): en modo humano la IA no propone nada, ni gasta presupuesto.
+    if (conversation?.automationMode === "human") return null;
     const inbound = [...messages].reverse().find((message) => message.direction === "inbound");
     if (!inbound) return null;
 

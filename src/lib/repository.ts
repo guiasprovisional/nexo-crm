@@ -39,6 +39,7 @@ import {
 } from "@/db/schema";
 import { decryptConfig, encryptConfig, isMaskedSecret } from "@/lib/crypto";
 import { db } from "@/lib/db";
+import { CRM_INTENTS, classifyMessage, type CrmIntent } from "@/lib/insights";
 import { publishEvent } from "@/lib/events";
 import { enqueueAutomationEvent, getAutomationMode } from "@/lib/crm";
 
@@ -167,10 +168,32 @@ export async function listConversations(filter?: {
   status?: string;
   channel?: string;
   limit?: number;
+  /** Nombre exacto de etiqueta (join conversationLabels + labels). */
+  label?: string;
+  /** Categoría CRM 3.0: equivale al label `intencion:<intent>`; se ignora si no es una de las 5. */
+  intent?: string;
 }): Promise<ConversationView[]> {
   const conditions: SQL[] = [];
   if (filter?.status) conditions.push(eq(conversations.status, filter.status));
   if (filter?.channel) conditions.push(eq(channels.type, filter.channel));
+
+  const validIntent = filter?.intent && (CRM_INTENTS as readonly string[]).includes(filter.intent)
+    ? (filter.intent as CrmIntent)
+    : undefined;
+  const labelName = validIntent ? `intencion:${validIntent}` : filter?.label;
+  if (labelName) {
+    const [labelRow] = await db.select({ id: labels.id }).from(labels).where(eq(labels.name, labelName)).limit(1);
+    if (!labelRow) return [];
+    conditions.push(
+      inArray(
+        conversations.id,
+        db
+          .select({ conversationId: conversationLabels.conversationId })
+          .from(conversationLabels)
+          .where(eq(conversationLabels.labelId, labelRow.id)),
+      ),
+    );
+  }
 
   const rows = await db
     .select(conversationSelection)
@@ -654,6 +677,59 @@ export async function getStats(): Promise<StatsView> {
     .from(conversations)
     .where(and(eq(conversations.workspaceId, workspaceId), isNotNull(conversations.firstResponseAt)));
 
+  // CRM 3.0: total = open + pending + resolved.
+  const total = (totals.get("open") ?? 0) + (totals.get("pending") ?? 0) + (totals.get("resolved") ?? 0);
+
+  // CRM 3.0: aiResolved = conversaciones resolved con al menos un outbound senderType="bot".
+  const [aiResolvedRow] = await db
+    .select({ total: sql<number>`count(distinct ${conversations.id})` })
+    .from(conversations)
+    .innerJoin(messages, eq(messages.conversationId, conversations.id))
+    .where(
+      and(
+        eq(conversations.workspaceId, workspaceId),
+        eq(conversations.status, "resolved"),
+        eq(messages.direction, "outbound"),
+        eq(messages.senderType, "bot"),
+      ),
+    );
+
+  // CRM 3.0: transferredHuman = automationMode="human" (cualquier estado).
+  const [transferredRow] = await db
+    .select({ total: count() })
+    .from(conversations)
+    .where(and(eq(conversations.workspaceId, workspaceId), eq(conversations.automationMode, "human")));
+
+  // CRM 3.0: pendingHuman = automationMode="human" AND status!="resolved".
+  const [pendingHumanRow] = await db
+    .select({ total: count() })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.workspaceId, workspaceId),
+        eq(conversations.automationMode, "human"),
+        ne(conversations.status, "resolved"),
+      ),
+    );
+
+  // CRM 3.0: intents = conteo por categoría desde labels `intencion:*`
+  // (claves solo categorías con >0; si una conversación no tiene label, no cuenta).
+  const intentRows = await db
+    .select({ name: labels.name, total: sql<number>`count(distinct ${conversationLabels.conversationId})` })
+    .from(conversationLabels)
+    .innerJoin(labels, eq(conversationLabels.labelId, labels.id))
+    .innerJoin(conversations, eq(conversationLabels.conversationId, conversations.id))
+    .where(and(eq(conversations.workspaceId, workspaceId), eq(labels.workspaceId, workspaceId)))
+    .groupBy(labels.name);
+  const intents: Record<string, number> = {};
+  for (const row of intentRows) {
+    if (!row.name.startsWith("intencion:")) continue;
+    const category = row.name.slice("intencion:".length);
+    if (!(CRM_INTENTS as readonly string[]).includes(category)) continue;
+    const value = Number(row.total) || 0;
+    if (value > 0) intents[category] = value;
+  }
+
   const rawAvg = responseRow?.avg == null ? Number.NaN : Number(responseRow.avg);
   return {
     open: totals.get("open") ?? 0,
@@ -662,6 +738,11 @@ export async function getStats(): Promise<StatsView> {
     messagesToday: messageRow?.total ?? 0,
     pendingApprovals: approvalRow?.total ?? 0,
     avgFirstResponseMin: Number.isFinite(rawAvg) ? Math.round(rawAvg * 10) / 10 : null,
+    total,
+    aiResolved: Number(aiResolvedRow?.total) || 0,
+    transferredHuman: Number(transferredRow?.total) || 0,
+    pendingHuman: Number(pendingHumanRow?.total) || 0,
+    intents,
   };
 }
 
@@ -876,6 +957,36 @@ export async function ingestCanonicalMessage(
     lastMessage: message.text,
     unread: message.direction === "inbound",
   });
+
+  // CRM 3.0: clasificación local al ingerir (solo inbound, best-effort como
+  // los bloques vecinos: nunca rechaza el mensaje si falla). Va antes de n8n
+  // para que el evento viaje ya con automation_mode="human" si pidió humano.
+  if (message.direction === "inbound") {
+    try {
+      const { intent } = classifyMessage(message.text);
+      const intentLabel = `intencion:${intent}`;
+      const currentLabels = (await labelsForConversationIds([conversation.id])).get(conversation.id) ?? [];
+      const kept = currentLabels.filter((name) => !name.startsWith("intencion:"));
+      const nextLabels = [...kept, intentLabel];
+      if (intent === "humano" && !nextLabels.includes("atencion-humana")) nextLabels.push("atencion-humana");
+      await replaceConversationLabels(conversation.id, nextLabels);
+
+      if (intent === "humano") {
+        const [current] = await db
+          .select({ priority: conversations.priority, automationMode: conversations.automationMode })
+          .from(conversations)
+          .where(eq(conversations.id, conversation.id))
+          .limit(1);
+        const set: Partial<typeof conversations.$inferInsert> = { automationMode: "human", updatedAt: new Date() };
+        // Subir a high solo desde low/normal: nunca bajar urgent/high.
+        if (current && (current.priority === "low" || current.priority === "normal")) set.priority = "high";
+        await db.update(conversations).set(set).where(eq(conversations.id, conversation.id));
+        await recordAudit("sistema", "conversation.human_requested", conversation.id, { intent });
+      }
+    } catch {
+      // La clasificación es best-effort: el mensaje ya quedó guardado.
+    }
+  }
 
   // n8n recibe cada mensaje entrante. En modo humano el evento viaja con el
   // flag en true para que el workflow no proponga respuestas automáticas.

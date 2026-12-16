@@ -25,7 +25,7 @@ import { analyzeConversation } from "@/lib/insights";
 import { DetailsPanel } from "@/components/inbox/DetailsPanel";
 import { type ConversationPatch } from "@/components/inbox/ConversationControls";
 import { Thread, type ThreadHandle } from "@/components/inbox/Thread";
-import { STATUS_LABEL } from "@/components/inbox/format";
+import { INTENT_LABEL, INTENT_OPTIONS, STATUS_LABEL, type IntentCategory } from "@/components/inbox/format";
 
 type StatusFilter = "all" | ConversationStatus;
 type MobileStep = "list" | "thread" | "panel";
@@ -54,6 +54,9 @@ export default function InboxPage() {
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [channelFilter, setChannelFilter] = useState<ChannelType | "all">("all");
+  const [intentFilter, setIntentFilter] = useState<IntentCategory | "all">("all");
+  const [labelFilter, setLabelFilter] = useState("");
+  const [countsConversations, setCountsConversations] = useState<ConversationView[]>([]);
   const [query, setQuery] = useState("");
   const [mobileStep, setMobileStep] = useState<MobileStep>("list");
   const [streamMode, setStreamMode] = useState<"live" | "polling">("live");
@@ -82,8 +85,28 @@ export default function InboxPage() {
     async (silent = false) => {
       if (!silent) setLoadingList(true);
       try {
-        // Se trae todo y se filtra en cliente: así los contadores de cada pestaña son reales.
-        const list = await fetchApi<ConversationView[]>("/api/conversations?limit=500");
+        // Filtros server-side (status/channel/label/intent en la query). La búsqueda
+        // por texto sigue en cliente sobre el resultado ya segmentado.
+        const buildUrl = (withStatus: boolean) => {
+          const params = new URLSearchParams();
+          if (withStatus && statusFilter !== "all") params.set("status", statusFilter);
+          if (channelFilter !== "all") params.set("channel", channelFilter);
+          if (labelFilter) params.set("label", labelFilter);
+          if (intentFilter !== "all") params.set("intent", intentFilter);
+          params.set("limit", "500");
+          return `/api/conversations?${params.toString()}`;
+        };
+        const mainPromise = fetchApi<ConversationView[]>(buildUrl(true));
+        let list: ConversationView[];
+        if (statusFilter === "all") {
+          list = await mainPromise;
+          setCountsConversations(list);
+        } else {
+          // Segunda lectura sin status para que los contadores de pestaña sigan siendo reales.
+          const [main, counts] = await Promise.all([mainPromise, fetchApi<ConversationView[]>(buildUrl(false))]);
+          list = main;
+          setCountsConversations(counts);
+        }
         setConversations(list);
         const fromUrl = new URLSearchParams(window.location.search).get("c");
         setSelectedId((current) => current ?? (fromUrl && list.some((item) => item.id === fromUrl) ? fromUrl : list.find((item) => item.status !== "resolved")?.id ?? list[0]?.id ?? null));
@@ -94,7 +117,7 @@ export default function InboxPage() {
         if (!silent) setLoadingList(false);
       }
     },
-    [],
+    [statusFilter, channelFilter, labelFilter, intentFilter],
   );
 
   const loadApprovals = useCallback(async () => {
@@ -242,32 +265,58 @@ export default function InboxPage() {
     const needle = query.trim().toLocaleLowerCase("es");
     return conversations.filter(
       (item) =>
+        (statusFilter === "all" || item.status === statusFilter) &&
         (channelFilter === "all" || item.channel === channelFilter) &&
+        (intentFilter === "all" || item.labels.includes(`intencion:${intentFilter}`)) &&
+        (!labelFilter || item.labels.includes(labelFilter)) &&
         (!needle ||
           [item.contactName, item.lastMessage, item.subject ?? "", item.channel, ...item.labels].some((value) =>
             value.toLocaleLowerCase("es").includes(needle),
           )),
     );
-  }, [conversations, query, channelFilter]);
+  }, [conversations, query, channelFilter, statusFilter, intentFilter, labelFilter]);
 
   const counts = useMemo(() => {
-    const result: Record<StatusFilter, number> = { all: searched.length, open: 0, pending: 0, resolved: 0 };
-    for (const item of searched) result[item.status] += 1;
+    const needle = query.trim().toLocaleLowerCase("es");
+    const source = countsConversations.filter(
+      (item) =>
+        !needle ||
+        [item.contactName, item.lastMessage, item.subject ?? "", item.channel, ...item.labels].some((value) =>
+          value.toLocaleLowerCase("es").includes(needle),
+        ),
+    );
+    const result: Record<StatusFilter, number> = { all: source.length, open: 0, pending: 0, resolved: 0 };
+    for (const item of source) result[item.status] += 1;
     return result;
-  }, [searched]);
+  }, [countsConversations, query]);
 
   const filtered = useMemo(
     () =>
-      searched
-        .filter((item) => statusFilter === "all" || item.status === statusFilter)
-        .sort((a, b) => {
-          const unread = Number(b.unread > 0) - Number(a.unread > 0);
-          return unread || new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime();
-        }),
-    [searched, statusFilter],
+      [...searched].sort((a, b) => {
+        const unread = Number(b.unread > 0) - Number(a.unread > 0);
+        return unread || new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime();
+      }),
+    [searched],
   );
 
+  const hasActiveFilters =
+    statusFilter !== "all" || channelFilter !== "all" || intentFilter !== "all" || labelFilter !== "" || query.trim() !== "";
+
+  function clearFilters() {
+    setStatusFilter("all");
+    setChannelFilter("all");
+    setIntentFilter("all");
+    setLabelFilter("");
+    setQuery("");
+  }
+
   const labelColors = useMemo(() => Object.fromEntries(labels.map((label) => [label.name, label.color])), [labels]);
+
+  const labelOptions = useMemo(() => {
+    const names = labels.map((label) => label.name);
+    if (labelFilter && !names.includes(labelFilter)) names.unshift(labelFilter);
+    return names;
+  }, [labels, labelFilter]);
 
   async function handleSend(text: string) {
     if (!selectedId) return;
@@ -526,6 +575,92 @@ export default function InboxPage() {
                 </select>
               </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="filtro-intencion" className="sr-only">
+                  Filtrar por intención
+                </label>
+                <select
+                  id="filtro-intencion"
+                  value={intentFilter}
+                  onChange={(event) => setIntentFilter(event.target.value as IntentCategory | "all")}
+                  className={clsx(
+                    "h-8 w-full appearance-none rounded-[10px] border bg-surface px-2 text-[0.6875rem]",
+                    intentFilter === "all" ? "border-border text-muted" : "border-accent/40 text-accent",
+                  )}
+                >
+                  <option value="all">Intención</option>
+                  {INTENT_OPTIONS.map((intent) => (
+                    <option key={intent} value={intent}>
+                      {INTENT_LABEL[intent]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="filtro-etiqueta" className="sr-only">
+                  Filtrar por etiqueta
+                </label>
+                <select
+                  id="filtro-etiqueta"
+                  value={labelFilter}
+                  onChange={(event) => setLabelFilter(event.target.value)}
+                  className={clsx(
+                    "h-8 w-full appearance-none rounded-[10px] border bg-surface px-2 text-[0.6875rem]",
+                    labelFilter ? "border-accent/40 text-accent" : "border-border text-muted",
+                  )}
+                >
+                  <option value="">Etiqueta</option>
+                  {labelOptions.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={intentFilter === "ventas"}
+                title="Intención: ventas"
+                onClick={() => setIntentFilter(intentFilter === "ventas" ? "all" : "ventas")}
+                className={clsx(
+                  "rounded-full border px-2 py-1 text-[0.6875rem] font-medium transition-colors",
+                  intentFilter === "ventas"
+                    ? "border-accent/40 bg-accent/10 text-accent"
+                    : "border-border bg-surface text-muted hover:text-text",
+                )}
+              >
+                Interesados en comprar
+              </button>
+              <button
+                type="button"
+                aria-pressed={labelFilter === "atencion-humana"}
+                title="Etiqueta: atencion-humana"
+                onClick={() => setLabelFilter(labelFilter === "atencion-humana" ? "" : "atencion-humana")}
+                className={clsx(
+                  "rounded-full border px-2 py-1 text-[0.6875rem] font-medium transition-colors",
+                  labelFilter === "atencion-humana"
+                    ? "border-warning/30 bg-warning/10 text-warning"
+                    : "border-border bg-surface text-muted hover:text-text",
+                )}
+              >
+                Pendientes de seguimiento
+              </button>
+              {hasActiveFilters ? (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="ml-auto inline-flex items-center gap-1 text-[0.6875rem] text-muted transition-colors hover:text-text"
+                >
+                  <X size={11} strokeWidth={2} aria-hidden="true" />
+                  Limpiar
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {bulk.size ? (
@@ -561,14 +696,18 @@ export default function InboxPage() {
             ) : filtered.length === 0 ? (
               <EmptyState
                 icon={InboxIcon}
-                title={conversations.length === 0 ? "No hay conversaciones todavía" : "Nada con estos filtros"}
-                description={conversations.length === 0 ? "Conecta un canal para empezar a recibir mensajes." : "Prueba otra pestaña, canal o búsqueda."}
+                title={hasActiveFilters ? "Sin conversaciones para este filtro" : "No hay conversaciones todavía"}
+                description={hasActiveFilters ? "Prueba otra pestaña, canal, intención o búsqueda." : "Conecta un canal para empezar a recibir mensajes."}
                 action={
-                  conversations.length === 0 ? (
+                  hasActiveFilters ? (
+                    <button type="button" onClick={clearFilters} className="btn-secondary">
+                      Limpiar filtros
+                    </button>
+                  ) : (
                     <Link href="/integraciones" className="btn-secondary">
                       Conectar un canal
                     </Link>
-                  ) : undefined
+                  )
                 }
               />
             ) : (

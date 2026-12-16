@@ -12,6 +12,7 @@ import { relativeTime } from "@/components/inbox/format";
 import { STAGE_LABEL } from "@/components/pipeline/stages";
 import { Avatar, EmptyState, ErrorBanner, LoadingState } from "@/components/ui";
 import { Heatmap, SlaRing, Sparkline, VolumeChart } from "@/components/dashboard/charts";
+import { OperationSection } from "@/components/dashboard/OperationSection";
 
 const RANGES = [7, 14, 30] as const;
 const money = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN", maximumFractionDigits: 0 });
@@ -179,6 +180,9 @@ export default function DashboardPage() {
               </div>
             ))}
           </div>
+
+          {/* Operación (CRM 3.0): tarjetas + intenciones desde /api/stats */}
+          <OperationSection stats={stats} />
 
           {/* Volumen + SLA */}
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">

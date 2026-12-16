@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeConversation, fillTemplate } from "../src/lib/insights";
+import { CRM_INTENTS, analyzeConversation, classifyMessage, fillTemplate } from "../src/lib/insights";
 
 const inb = (text: string) => ({ direction: "inbound", text });
 
@@ -19,6 +19,42 @@ describe("analyzeConversation", () => {
     const r = analyzeConversation([]);
     expect(r.intent).toBe("saludo");
     expect(r.sentiment).toBe("neutral");
+  });
+});
+
+describe("classifyMessage", () => {
+  it("exporta las 5 categorías CRM 3.0", () => {
+    expect(CRM_INTENTS).toEqual(["ventas", "soporte", "queja", "humano", "otro"]);
+  });
+  it("clasifica precio como ventas", () => {
+    expect(classifyMessage("¿Cuál es el precio y cuánto cuesta al mes?").intent).toBe("ventas");
+  });
+  it("clasifica compra como ventas", () => {
+    expect(classifyMessage("Me interesa, quiero pagar hoy").intent).toBe("ventas");
+  });
+  it("clasifica queja y sentimiento negativo", () => {
+    const r = classifyMessage("Pésimo servicio, no funciona la plataforma, quiero reembolso");
+    expect(r.intent).toBe("queja");
+    expect(r.sentiment).toBe("negativo");
+  });
+  it("clasifica soporte", () => {
+    expect(classifyMessage("Tengo un error y no puedo entrar, la contraseña no funciona").intent).toBe("soporte");
+  });
+  it("humano es prioritario aunque el texto también pida comprar", () => {
+    expect(classifyMessage("Quiero pagar, pero antes quiero hablar con una persona real").intent).toBe("humano");
+    expect(classifyMessage("talk to someone about the price").intent).toBe("humano");
+  });
+  it("detecta variantes en inglés de solicitud de humano", () => {
+    expect(classifyMessage("Can I talk to a real person?").intent).toBe("humano");
+    expect(classifyMessage("I need a human agent please").intent).toBe("humano");
+  });
+  it("saludo o texto sin match cae en otro", () => {
+    expect(classifyMessage("Hola, buenos días").intent).toBe("otro");
+    expect(classifyMessage("xyz sin palabras clave").intent).toBe("otro");
+  });
+  it("normaliza acentos y mayúsculas", () => {
+    expect(classifyMessage("ATENCIÓN HUMANA por favor").intent).toBe("humano");
+    expect(classifyMessage("¿Cuánto cuesta la inscripción?").intent).toBe("ventas");
   });
 });
 

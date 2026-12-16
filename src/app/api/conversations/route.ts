@@ -11,9 +11,11 @@ export async function GET(req: Request) {
     const url = new URL(req.url);
     const status = url.searchParams.get("status") ?? undefined;
     const channel = url.searchParams.get("channel") ?? undefined;
+    const label = url.searchParams.get("label") ?? undefined;
+    const intent = url.searchParams.get("intent") ?? undefined;
     const limit = Number(url.searchParams.get("limit") ?? 100);
 
-    return ok(await listConversations({ status, channel, limit }));
+    return ok(await listConversations({ status, channel, label, intent, limit }));
   } catch (error) {
     return handleError(error);
   }

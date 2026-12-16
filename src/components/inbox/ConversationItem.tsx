@@ -4,7 +4,7 @@ import type { ConversationView } from "@/lib/contracts";
 import { ChannelIcon } from "../ChannelIcon";
 import { Avatar } from "../ui";
 import { SlaChip } from "./SlaChip";
-import { shortTime } from "./format";
+import { hasHumanAttention, intentKeyFromLabels, intentLabel, shortTime } from "./format";
 
 type Props = {
   conversation: ConversationView;
@@ -15,10 +15,20 @@ type Props = {
 
 const PRIORITY_BARS: Record<string, number> = { low: 1, normal: 2, high: 3, urgent: 4 };
 
+const INTENT_CHIP_CLASS: Record<string, string> = {
+  ventas: "border-accent/25 bg-accent/5 text-accent",
+  soporte: "border-info/25 bg-info/5 text-info",
+  queja: "border-danger/30 bg-danger/5 text-danger",
+  humano: "border-warning/30 bg-warning/10 text-warning",
+  otro: "border-border bg-surface-3 text-muted",
+};
+
 export function ConversationItem({ conversation, active, labelColors, onSelect }: Props) {
   const unread = conversation.unread > 0 && conversation.status !== "resolved";
   const bars = PRIORITY_BARS[conversation.priority] ?? 2;
   const urgent = conversation.priority === "urgent";
+  const intentKey = intentKeyFromLabels(conversation.labels);
+  const humanAttention = hasHumanAttention(conversation.labels);
 
   return (
     <button
@@ -97,6 +107,22 @@ export function ConversationItem({ conversation, active, labelColors, onSelect }
               ))}
             </span>
           </div>
+
+          {intentKey || humanAttention ? (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+              {intentKey ? (
+                <span className={clsx("rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium", INTENT_CHIP_CLASS[intentKey] ?? INTENT_CHIP_CLASS.otro)}>
+                  {intentLabel(intentKey)}
+                </span>
+              ) : null}
+              {humanAttention ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-navy/[0.06] px-2 py-0.5 text-[0.6875rem] font-medium text-navy">
+                  <UserRound size={10} strokeWidth={2} aria-hidden="true" />
+                  Atención humana
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
     </button>

@@ -192,6 +192,12 @@ export type StatsView = {
   messagesToday: number;
   pendingApprovals: number;
   avgFirstResponseMin: number | null;
+  // CRM 3.0 — definiciones exactas en repository.getStats():
+  total: number; // open + pending + resolved
+  aiResolved: number; // resolved con al menos un outbound senderType="bot"
+  transferredHuman: number; // automationMode="human" (cualquier estado)
+  pendingHuman: number; // automationMode="human" AND status!="resolved"
+  intents: Record<string, number>; // conteo por categoría desde labels `intencion:*` (solo >0)
 };
 
 // ---------------------------------------------------------------------------

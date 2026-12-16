@@ -41,6 +41,32 @@ export const PRIORITY_TONE: Record<Priority, Tone> = {
   urgent: "danger",
 };
 
+export const INTENT_OPTIONS = ["ventas", "soporte", "queja", "humano", "otro"] as const;
+export type IntentCategory = (typeof INTENT_OPTIONS)[number];
+
+export const INTENT_LABEL: Record<IntentCategory, string> = {
+  ventas: "Ventas",
+  soporte: "Soporte",
+  queja: "Queja",
+  humano: "Humano",
+  otro: "Otro",
+};
+
+/** Clave de intención desde la etiqueta `intencion:<cat>` (null si no hay). */
+export function intentKeyFromLabels(labels: string[]): string | null {
+  const found = labels.find((label) => label.startsWith("intencion:"));
+  return found ? found.slice("intencion:".length).toLowerCase() : null;
+}
+
+export function intentLabel(key: string): string {
+  const known = INTENT_LABEL[key as IntentCategory];
+  return known ?? key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+export function hasHumanAttention(labels: string[]): boolean {
+  return labels.includes("atencion-humana");
+}
+
 /** Hora si es hoy, "ayer", o fecha corta. Pensado para listas densas. */
 export function shortTime(iso: string): string {
   const date = new Date(iso);

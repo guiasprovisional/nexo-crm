@@ -6,6 +6,50 @@
 export type Intent = "compra" | "precio" | "soporte" | "queja" | "informacion" | "saludo";
 export type Sentiment = "positivo" | "neutral" | "negativo";
 
+/** Categorías CRM 3.0 (contrato con la UI): se guardan como label `intencion:<categoria>`. */
+export const CRM_INTENTS = ["ventas", "soporte", "queja", "humano", "otro"] as const;
+export type CrmIntent = (typeof CRM_INTENTS)[number];
+
+/** Mapeo contrato: compra|precio→ventas; soporte→soporte; queja→queja; informacion|saludo|sin match→otro. */
+const INTENT_TO_CRM: Record<Intent, CrmIntent> = {
+  compra: "ventas",
+  precio: "ventas",
+  soporte: "soporte",
+  queja: "queja",
+  informacion: "otro",
+  saludo: "otro",
+};
+
+/**
+ * Solicitud de humano (ES/EN), sobre texto ya normalizado (minúsculas, sin acentos).
+ * Prioritaria sobre cualquier otra categoría: si el cliente pide una persona,
+ * la conversación pasa a modo humano aunque también mencione compra o precio.
+ */
+const HUMAN_PATTERNS = [
+  "hablar con una persona",
+  "hablar con alguien",
+  "persona real",
+  "persona de verdad",
+  "atencion humana",
+  "asesor",
+  "encargado",
+  "encargada",
+  "gerente",
+  "gerencia",
+  "supervisor",
+  "agente humano",
+  "con un humano",
+  "con una persona",
+  "quiero una persona",
+  "human agent",
+  "real person",
+  "real human",
+  "talk to someone",
+  "talk to a person",
+  "speak to someone",
+  "speak to a person",
+];
+
 export type Insight = {
   intent: Intent;
   intentLabel: string;
@@ -107,6 +151,41 @@ export function analyzeConversation(messages: Msg[], opts: { priority?: string; 
   const leadScore = Math.max(0, Math.min(100, Math.round(lead)));
 
   return { intent, intentLabel: label, sentiment, urgency, leadScore, signals: signals.slice(0, 4), suggestions: SUGGESTIONS[intent] };
+}
+
+/**
+ * Clasificación por mensaje para CRM 3.0 (pura y testeable, sin red ni DB).
+ * Si detecta solicitud de humano devuelve "humano" con prioridad sobre las
+ * demás categorías; si no, reutiliza la lógica de intents de analyzeConversation
+ * sobre un solo mensaje y mapea a las categorías CRM. También devuelve sentiment.
+ */
+export function classifyMessage(text: string): { intent: CrmIntent; sentiment: Sentiment } {
+  const normalized = norm(text ?? "");
+
+  const pos = hits(normalized, POSITIVE).length;
+  const negBase = hits(normalized, NEGATIVE).length;
+  const sentimentFor = (isQueja: boolean): Sentiment => {
+    const neg = negBase + (isQueja ? 1 : 0);
+    return neg > pos ? "negativo" : pos > neg ? "positivo" : "neutral";
+  };
+
+  if (HUMAN_PATTERNS.some((pattern) => normalized.includes(pattern))) {
+    return { intent: "humano", sentiment: sentimentFor(false) };
+  }
+
+  let intent: Intent = "saludo";
+  let best = 0;
+  for (const def of INTENTS) {
+    const found = hits(normalized, def.words);
+    const score = found.length + (def.intent === "queja" ? 0.5 * found.length : 0);
+    if (score > best) {
+      best = score;
+      intent = def.intent;
+    }
+  }
+  if (best === 0) intent = "saludo";
+
+  return { intent: INTENT_TO_CRM[intent], sentiment: sentimentFor(intent === "queja") };
 }
 
 export function fillTemplate(text: string, vars: Record<string, string>) {
