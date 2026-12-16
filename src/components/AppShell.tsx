@@ -27,6 +27,7 @@ import {
 import type { StatsView } from "@/lib/contracts";
 import { fetchApi, REFRESH_EVENT } from "./api";
 import { CommandPalette, openCommandPalette } from "./CommandPalette";
+import { AiAssistant } from "./AiAssistant";
 
 type NavItem = { href: string; label: string; icon: LucideIcon };
 
@@ -310,6 +311,7 @@ export function AppShell({ children, fullBleed = false }: { children: ReactNode;
           {children}
         </main>
         <CommandPalette nav={ALL_ITEMS} />
+        <AiAssistant />
       </div>
     </div>
   );

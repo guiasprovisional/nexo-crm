@@ -14,7 +14,7 @@ const EnvSchema = z.object({
   N8N_WEBHOOK_TOKEN: z.string().default(""),
 
   OPENROUTER_API_KEY: z.string().default(""),
-  OPENROUTER_MODEL: z.string().default("openai/gpt-4o-mini"),
+  OPENROUTER_MODEL: z.string().default("meta/muse-ember-1.1:free"),
   EMBEDDING_MODEL: z.string().default("openai/text-embedding-3-small"),
   AI_ENABLED: z.string().default("true"),
   AI_MAX_TOKENS: z.coerce.number().default(600),

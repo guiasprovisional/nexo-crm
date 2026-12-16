@@ -26,6 +26,7 @@ import { SlaChip } from "./SlaChip";
 import { STATUS_LABEL, clockTime, dayLabel } from "./format";
 import { analyzeConversation, fillTemplate } from "@/lib/insights";
 import { loadQuickReplies, type QuickReply } from "./quickReplies";
+import { AiActions } from "./AiActions";
 
 type Props = {
   conversation: ConversationView;
@@ -340,6 +341,15 @@ export const Thread = forwardRef<ThreadHandle, Props>(function Thread(
                 </button>
               ))}
             </div>
+          ) : null}
+          {mode === "reply" ? (
+            <AiActions
+              conversationId={conversation.id}
+              lastInboundText={[...messages].reverse().find((m) => m.direction === "inbound")?.text ?? null}
+              contactName={conversation.contactName}
+              onUseDraft={(t) => applyText(t)}
+              onApplyTags={(tags) => onPatch({ labels: [...new Set([...conversation.labels, ...tags])] })}
+            />
           ) : null}
           <div className="relative">
           {slashMatches.length ? (

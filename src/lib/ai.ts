@@ -64,7 +64,7 @@ function estimateCostCents(usage: Usage | undefined, promptLength: number, answe
   return Math.max(1, Math.round(dollars * 100));
 }
 
-async function budgetExceeded(): Promise<boolean> {
+export async function budgetExceeded(): Promise<boolean> {
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   try {
